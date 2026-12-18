@@ -1,0 +1,481 @@
+import 'dart:convert';
+
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../api/models.dart';
+import '../strings.dart';
+import '../theme.dart';
+import 'chrome.dart';
+
+class EventTile extends StatelessWidget {
+  const EventTile({
+    super.key,
+    required this.event,
+    this.loadField,
+    this.expanded = false,
+    this.pending = false,
+    this.footer,
+  });
+  final Widget? footer;
+  final ConversationEvent event;
+  final Future<Object?> Function(int, String)? loadField;
+  final bool expanded, pending;
+
+  static const toolLabels = {
+    'Bash': '终端',
+    'shell': '终端',
+    'Read': '读取',
+    'Write': '写入',
+    'Edit': '编辑',
+    'Glob': '查找文件',
+    'Grep': '搜索',
+    'WebFetch': '抓取网页',
+    'WebSearch': '搜索网页',
+    'Task': '子任务',
+    'TodoWrite': '待办',
+    'file_change': '文件变更',
+    'mcp_tool_call': 'MCP',
+    'NotebookEdit': '编辑笔记本',
+    'MultiEdit': '批量编辑',
+    'AskUserQuestion': '提问',
+    'web_search': '搜索网页',
+    'permissions': '额外权限',
+    'request_user_input': '提问',
+    'ExitPlanMode': '计划',
+  };
+
+  static String toolLabel(BuildContext context, Object? name) =>
+      S.chat(context, toolLabels[name] ?? name?.toString() ?? '工具');
+
+  static String toolSummary(Object? input) {
+    if (input is Map && input['__clipped'] != true) {
+      for (final key in [
+        'command',
+        'file_path',
+        'pattern',
+        'query',
+        'url',
+        'description',
+      ]) {
+        if (_pretty(input[key]).isNotEmpty) return input[key].toString();
+      }
+    }
+    return _truncate(
+      input is Map && input['__clipped'] == true
+          ? _pretty(input['preview'])
+          : _pretty(input),
+      90,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = event.payload;
+    final text = p['text']?.toString() ?? '';
+    String tr(String key, [Object? arg]) => S.chat(context, key, arg);
+    Widget meta(String value) => value.isEmpty
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              value,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurface
+                    .withValues(alpha: .62),
+              ),
+            ),
+          );
+    Widget disclosure(String title, List<Widget> children, {String? summary}) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Material(
+            color: Theme.of(context).colorScheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              key: PageStorageKey(event.seq),
+              initiallyExpanded: expanded,
+              dense: true,
+              visualDensity: const VisualDensity(vertical: -2),
+              tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+              title: Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13,
+                  height: 18 / 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: summary == null || summary.isEmpty
+                  ? null
+                  : Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+              childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                KeyedSubtree(
+                  key: const PageStorageKey('disclosure-body'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: children,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+    Widget field(Object? value, {String? label}) =>
+        _EventField(value: value, label: label, loadField: loadField);
+    switch (event.kind) {
+      case 'user':
+        return Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 10, left: 48),
+            padding: const EdgeInsets.fromLTRB(14, 9, 12, 7),
+            decoration: BoxDecoration(
+              color: RymeshTheme.userSolid(context),
+              borderRadius: BorderRadius.circular(RymeshTheme.bubbleRadius),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SelectableText(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    height: 1.47,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      clockOf(event.ts),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xccffffff),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(
+                      Icons.done_all,
+                      size: 14,
+                      color: Color(0xccffffff),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      case 'assistant':
+        return Padding(
+          padding: const EdgeInsets.only(top: 2, bottom: 6, right: 24),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
+              decoration: BoxDecoration(
+                color: RymeshTheme.chatBubble(context),
+                borderRadius: BorderRadius.circular(RymeshTheme.bubbleRadius),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MarkdownBody(
+                    key: ValueKey(Theme.of(context).brightness),
+                    data: p['console'] == true ? tr(text) : text,
+                    selectable: true,
+                    styleSheet: MarkdownStyleSheet(
+                      p: TextStyle(
+                        fontSize: 16,
+                        height: 1.47,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                      code: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 14,
+                        color: Theme.of(context).colorScheme.onSurface,
+                        backgroundColor: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainer,
+                      ),
+                      codeblockDecoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      if (footer != null)
+                        Expanded(child: footer!)
+                      else
+                        const Spacer(),
+                      Text(
+                        clockOf(event.ts),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      case 'thinking':
+        return disclosure(tr('已思考'), [field(p['text'])]);
+      case 'tool':
+        final status = switch (p['status']) {
+          'in_progress' || 'running' => S.of(context, 'running'),
+          'failed' || 'error' => tr('失败'),
+          'completed' => tr('完成'),
+          _ => '',
+        };
+        final name = toolLabel(context, p['name']);
+        return disclosure(status.isEmpty ? name : '$name · $status', [
+          field(p['input'], label: tr('输入')),
+          if (_pretty(p['output']).isNotEmpty)
+            field(p['output'], label: tr('输出')),
+          if (p['exit_code'] != null && p['exit_code'] != 0)
+            meta('exit ${p['exit_code']}'),
+        ], summary: toolSummary(p['input']));
+      case 'tool_result':
+        return disclosure(tr('工具结果'), [
+          field(p['output']),
+        ], summary: _summarize(context, p['output'], 70));
+      case 'usage':
+        final usage = p['usage'] as Map? ?? const {};
+        return meta(
+          [
+            if (_nonzero(usage['input_tokens']))
+              tr('输入 %d', usage['input_tokens']),
+            if (_nonzero(usage['output_tokens']))
+              tr('输出 %d', usage['output_tokens']),
+            if (_nonzero(usage['cached_input_tokens']))
+              tr('缓存 %d', usage['cached_input_tokens']),
+          ].join(' · '),
+        );
+      case 'result':
+        final duration = p['duration_ms'];
+        final cost = p['cost_usd'];
+        return meta(
+          [
+            if (duration is num && duration != 0)
+              '${(duration / 1000).toStringAsFixed(1)}s',
+            if (cost != null)
+              '\$${(num.tryParse(cost.toString()) ?? 0).toStringAsFixed(4)}',
+            if (_nonzero(p['num_turns'])) tr('%d 轮', p['num_turns']),
+          ].join(' · '),
+        );
+      case 'status':
+        final reason = p['reason']?.toString() ?? '';
+        return meta(
+          [
+            tr('任务结束'),
+            S.status(context, p['status']?.toString() ?? ''),
+            if (reason.isNotEmpty && reason != 'exited')
+              tr(
+                const {
+                      'cancelled': '用户取消',
+                      'signaled': 'Agent 进程异常退出',
+                      'lost': '进程丢失',
+                    }[reason] ??
+                    reason,
+              ),
+          ].where((part) => part.isNotEmpty).join(' · '),
+        );
+      case 'notice':
+        return meta(text.startsWith('任务结束：') ? '' : tr(text));
+      case 'stderr':
+        return disclosure(tr('Agent 标准错误'), [field(text)]);
+      case 'permission_denied':
+        return meta(
+          [
+            tr('权限被拒绝：%s', p['tool_name'] ?? ''),
+            if (p['message'] != null && p['message'] != '')
+              tr(p['message'].toString()),
+          ].join(' · '),
+        );
+      case 'error':
+        return Card(
+          color: Theme.of(context).colorScheme.errorContainer,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: SelectableText(
+              tr(text.isEmpty ? '错误' : text),
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onErrorContainer,
+              ),
+            ),
+          ),
+        );
+      case 'permission':
+        final resolution = p['resolution'] as Map?;
+        final rawInput = p['input'];
+        final cmd = rawInput is Map
+            ? (rawInput['command'] ?? rawInput['cmd'])
+            : null;
+        return disclosure(
+          [
+            tr('权限请求'),
+            if (p['tool_name'] != null) toolLabel(context, p['tool_name']),
+            tr(pending ? '等待审批' : '已处理'),
+          ].join(' · '),
+          [
+            if (p['description'] != null &&
+                p['description'].toString().isNotEmpty)
+              field(S.tr(context, p['description'].toString())),
+            if (cmd != null && cmd.toString().isNotEmpty)
+              field(cmd.toString())
+            else if (p['kind'] != 'question' && rawInput != null)
+              field(rawInput),
+            if (resolution?['decision'] != null)
+              field(S.tr(context, resolution!['decision'].toString())),
+          ],
+        );
+      case 'plan':
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(tr('计划')),
+                MarkdownBody(data: text, selectable: true),
+              ],
+            ),
+          ),
+        );
+      case 'raw':
+      case 'permission_result':
+        return const SizedBox.shrink();
+      default:
+        return meta(_truncate(_pretty(p), 200));
+    }
+  }
+}
+
+bool _nonzero(Object? value) => value is num && value != 0;
+
+String _pretty(Object? value) {
+  if (value == null) return '';
+  if (value is String) {
+    final trimmed = value.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return value;
+    try {
+      value = jsonDecode(trimmed);
+    } on FormatException {
+      return value.toString();
+    }
+  }
+  return const JsonEncoder.withIndent('  ').convert(value);
+}
+
+String _truncate(String text, int limit) {
+  final line = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return line.length > limit ? '${line.substring(0, limit - 1)}…' : line;
+}
+
+String _summarize(BuildContext context, Object? value, int limit) {
+  if (value is List) {
+    final first = value.isEmpty ? '' : _summarize(context, value.first, limit);
+    return _truncate(S.chat(context, '[%d 项] ', value.length) + first, limit);
+  }
+  if (value is Map) {
+    if (value['__clipped'] == true) {
+      return _truncate(_pretty(value['preview']), limit);
+    }
+    final parts = value.entries
+        .where((e) => e.value is String || e.value is num || e.value is bool)
+        .take(3)
+        .map((e) => '${e.key}=${_truncate(e.value.toString(), 40)}')
+        .toList();
+    return _truncate(
+      parts.isEmpty
+          ? '{${S.chat(context, '%d 个字段', value.length)}}'
+          : '{ ${parts.join(', ')} }',
+      limit,
+    );
+  }
+  return _truncate(value?.toString() ?? '', limit);
+}
+
+class _EventField extends StatefulWidget {
+  const _EventField({required this.value, this.label, this.loadField});
+  final Object? value;
+  final String? label;
+  final Future<Object?> Function(int, String)? loadField;
+
+  @override
+  State<_EventField> createState() => _EventFieldState();
+}
+
+class _EventFieldState extends State<_EventField> {
+  Future<Object?>? full;
+
+  void load() {
+    final value = widget.value;
+    full =
+        value is Map &&
+            value['__clipped'] == true &&
+            value['seq'] is int &&
+            value['field'] is String
+        ? widget.loadField?.call(value['seq'] as int, value['field'] as String)
+        : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void didUpdateWidget(_EventField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = widget.value;
+    final preview = value is Map && value['__clipped'] == true
+        ? '${value['preview']}\n…'
+        : _pretty(value);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.label case final label?)
+          Text(label, style: Theme.of(context).textTheme.labelSmall),
+        FutureBuilder<Object?>(
+          future: full,
+          builder: (context, snapshot) => SelectableText(
+            snapshot.hasError
+                ? preview + S.chat(context, '（完整内容加载失败：%s）', snapshot.error)
+                : snapshot.hasData
+                ? _pretty(snapshot.data)
+                : preview,
+          ),
+        ),
+      ],
+    );
+  }
+}

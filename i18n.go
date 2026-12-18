@@ -1,22 +1,19 @@
 package console
 
 import (
+	_ "embed"
 	"sync"
 
 	"rymesh/internal/i18n"
 )
 
-// The English catalog is web/i18n/en.json, shared with the page, the Mac app
-// and the Android app. The server keeps its messages in Chinese (the message
-// ids); the page translates what it shows, and command-line output follows
-// the terminal's locale.
+// The catalog translates console messages for command-line output and native clients.
+//
+//go:embed internal/i18n/en.json
+var englishMessages []byte
 
 var enCatalog = sync.OnceValue(func() *i18n.Catalog {
-	b, err := webFS.ReadFile("web/i18n/en.json")
-	if err != nil {
-		return nil
-	}
-	c, _ := i18n.Parse(b)
+	c, _ := i18n.Parse(englishMessages)
 	return c
 })
 

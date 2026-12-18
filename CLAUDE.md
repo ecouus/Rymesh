@@ -37,19 +37,13 @@ provider API hosts or credential variables appear in the source.
 
 ## Working notes
 
-- Build: `make build` (CLI), `make dist` (all platforms), `make macos`,
-  `make android`. Tests: `make test` (`go vet` + `go test -race`).
-- Real-CLI end-to-end checks run against an isolated instance (own config,
-  data dir and port); clean up the sessions they create in `~/.claude` and
-  `~/.codex` afterwards.
-- After every change, once `make test` passes, update every client so none
-  runs a stale build: `make macos` and replace `/Applications/Rymesh.app`
-  with `macos/dist.noindex/Rymesh.app` (quit and reopen the app), and
-  `make android` then `adb install -r dist/Rymesh-Android.apk` on the
-  connected phone (relaunch `dev.rymesh.app`). Then upgrade the remote server nodes too, the
-  same way the app does it: the Mac console's `POST /api/devices/{id}/deploy`
-  uploads the new Linux build over SSH and runs `rymesh node setup`, which
-  upgrades in place and keeps the node's token. Confirm it took: the node's
-  `/api/health` `build` must equal the first 12 hex digits of the SHA-256 of
-  the matching `dist/rymesh_linux_<arch>` (the `version` string alone does not
-  change between uncommitted builds).
+- Build the CLI with `make build`, platform binaries with `make dist`, and the native
+  Flutter Android APK with `make android`. The APK is `dist/Rymesh-Android.apk`.
+  `make release` stages release files and checksums under `dist/release/`.
+- Run `make test` and, in `flutter_app/`, `flutter analyze` and `flutter test`.
+  For Android review use `adb -s emulator-5554 install -r dist/Rymesh-Android.apk`
+  and launch `dev.rymesh.app`. Use the same signing key when testing an in-place upgrade.
+- Run real-CLI checks through an isolated console with its own config, data
+  directory, port and one-time ticket. Review on the Android emulator through
+  `adb -s emulator-5554 reverse tcp:18899 tcp:18899`. Record created conversation
+  IDs for cleanup. On a Mac, `rymesh client` runs the console in the background.

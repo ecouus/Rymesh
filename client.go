@@ -41,7 +41,8 @@ func clientMain(args []string) int {
 	fset := flag.NewFlagSet("client", flag.ContinueOnError)
 	configPath := fset.String("config", filepath.Join(base, "config.json"), "config path")
 	port := fset.Int("port", config.DefaultPort, "loopback port for a new config")
-	noOpen := fset.Bool("no-open", false, "do not open the browser")
+	// Accept the old flag for scripts that already request headless operation.
+	fset.Bool("no-open", true, "accepted for compatibility")
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -64,8 +65,6 @@ func clientMain(args []string) int {
 	case "serve":
 		// What the background service runs.
 		return serveMain([]string{"--config", *configPath})
-	case "open":
-		return openConsole(cfg)
 	case "stop":
 		stopClientService(filepath.Dir(*configPath))
 		fmt.Println(T("控制台已停止；正在运行的 Agent 任务不受影响，下次启动时补上它们的输出。"))
@@ -94,15 +93,11 @@ func clientMain(args []string) int {
 			}
 			fmt.Println(T("控制台已在后台运行（不会开机自启；rymesh client stop 停止）。"))
 		}
-		if *noOpen {
-			fmt.Printf("http://127.0.0.1:%d\n", cfg.Port)
-			return 0
-		}
-		return openConsole(cfg)
+		fmt.Printf("http://127.0.0.1:%d\n", cfg.Port)
+		return 0
 	}
 	fmt.Fprintln(os.Stderr, T(`用法:
-  rymesh client          启动（首次自动配置）并在浏览器中打开
-  rymesh client open     在浏览器中打开（免密）
+  rymesh client          启动后台控制台（首次自动配置）
   rymesh client stop     停止控制台（运行中的 Agent 任务不受影响）
   rymesh client serve    前台运行（供服务管理器调用）`))
 	return 2
@@ -208,26 +203,7 @@ func runningBuild(port int) string {
 	return h.Build
 }
 
-// openConsole opens the page with the current login ticket.
-func openConsole(cfg *config.Config) int {
-	b, err := os.ReadFile(filepath.Join(cfg.DataDir, ticketFile))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, T("控制台未运行（没有登录凭证），请先运行 rymesh client"))
-		return 1
-	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/api/login/ticket?t=%s", cfg.Port, strings.TrimSpace(string(b)))
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
-	}
-	if err := exec.Command(opener, url).Run(); err != nil {
-		fmt.Println(T("请在浏览器中打开："), url)
-	}
-	return 0
-}
-
-// rotateTicket writes a fresh single-use login ticket that only this user can
-// read; the CLI hands it to the browser so no password is needed locally.
+// rotateTicket writes a fresh single-use login ticket that only this user can read.
 func (s *Server) rotateTicket() {
 	b, err := util.RandomBytes(24)
 	if err != nil {

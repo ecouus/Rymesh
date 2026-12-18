@@ -1,0 +1,130 @@
+package dev.rymesh.rymesh_app
+
+import android.content.Intent
+import android.os.Build
+import android.content.pm.PackageManager
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import dev.rymesh.mobile.Mobile
+
+class MainActivity : FlutterActivity() {
+    private val channelName = "dev.rymesh.app/console"
+    private lateinit var channel: MethodChannel
+    private var consoleOrigin: String? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.data?.scheme == "rymesh-notification") channel.invokeMethod("notificationOpened", null)
+    }
+
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        channel = MethodChannel(engine.dartExecutor.binaryMessenger, channelName)
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "background" -> result.success(moveTaskToBack(true))
+                "takeNotification" -> {
+                    val uri = intent.data
+                    if (uri?.scheme == "rymesh-notification") intent.data = null
+                    result.success(uri?.takeIf { it.scheme == "rymesh-notification" && it.authority == "chat" }
+                        ?.pathSegments?.takeIf { it.size == 2 })
+                }
+                "watchApprovals" -> {
+                    val origin = call.argument<String>("origin") ?: consoleOrigin
+                    val cookie = call.argument<String>("cookie")
+                    if (origin != null && cookie != null) watchApprovals(origin, cookie)
+                    result.success(null)
+                }
+                "startConsole" -> startConsole(result)
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun watchApprovals(origin: String, cookie: String) {
+        startForegroundService(Intent(this, ApprovalService::class.java)
+            .putExtra("origin", origin).putExtra("cookie", cookie))
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !getPreferences(MODE_PRIVATE).getBoolean("askedNotifications", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotifications", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    private fun startConsole(result: MethodChannel.Result) {
+        Thread {
+                try {
+                    android.util.Log.i("RymeshFlutter", "Preparing console assets")
+                    installNodeBinaries()
+                    android.util.Log.i("RymeshFlutter", "Starting embedded console")
+                    val url = Mobile.start(filesDir.absolutePath, vaultKey())
+                    android.util.Log.i("RymeshFlutter", "Embedded console started")
+                    runOnUiThread {
+                        val uri = java.net.URI(url)
+                        consoleOrigin = uri.scheme + "://" + uri.authority
+                        result.success(url)
+                    }
+                }
+                catch (error: Exception) { runOnUiThread { result.error("console_start", error.message, null) } }
+        }.start()
+    }
+
+    private fun installNodeBinaries() {
+        val dir = File(filesDir, "data/dist")
+        val stamp = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
+        val marker = File(dir, ".installed")
+        if (marker.exists() && marker.readText() == stamp) return
+        dir.mkdirs()
+        assets.list("dist")?.forEach { name ->
+            val destination = File(dir, name.replace(Regex("\\.gzip$"), ".gz"))
+            assets.open("dist/$name").use { input -> FileOutputStream(destination).use(input::copyTo) }
+        }
+        marker.writeText(stamp)
+    }
+
+    private fun vaultKey(): ByteArray? {
+        val keyFile = File(filesDir, "vault.key.enc")
+        // Keep using the Go vault key if the old installation used its fallback.
+        if (!keyFile.exists() && File(filesDir, "data/vault.key").exists()) return null
+        return try {
+            val alias = "rymesh-vault"
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (!store.containsAlias(alias)) {
+                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                    init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+                }.generateKey()
+            }
+            val wrappingKey = store.getKey(alias, null) as SecretKey
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            if (keyFile.exists()) {
+                val sealed = Files.readAllBytes(keyFile.toPath())
+                cipher.init(Cipher.DECRYPT_MODE, wrappingKey, GCMParameterSpec(128, sealed, 0, 12))
+                cipher.doFinal(sealed, 12, sealed.size - 12)
+            } else {
+                val key = ByteArray(32).also(SecureRandom()::nextBytes)
+                cipher.init(Cipher.ENCRYPT_MODE, wrappingKey)
+                val iv = cipher.iv
+                val sealed = iv + cipher.doFinal(key)
+                val temp = File(filesDir, "vault.key.enc.tmp")
+                Files.write(temp.toPath(), sealed)
+                check(temp.renameTo(keyFile))
+                key
+            }
+        } catch (_: Exception) { null }
+    }
+}

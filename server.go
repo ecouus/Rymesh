@@ -1,13 +1,10 @@
 package console
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -23,6 +20,7 @@ import (
 
 	"rymesh/internal/agent"
 	"rymesh/internal/config"
+	"rymesh/internal/i18n"
 	"rymesh/internal/importer"
 	"rymesh/internal/ingest"
 	"rymesh/internal/sshconn"
@@ -121,7 +119,7 @@ func (s *Server) routes() {
 	m := s.mux
 	m.HandleFunc("GET /api/health", s.handleHealth)
 	m.HandleFunc("GET /api/session", s.handleAuthState)
-	// No password login: the apps and `rymesh client open` sign in with a
+	// No password login: the Android app signs in with a
 	// one-time ticket, and a hub reaches a node with its token.
 	m.HandleFunc("GET /api/login/ticket", s.handleTicketLogin)
 
@@ -196,7 +194,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/agents/{name}/update", s.authed(s.handleAgentUpdate))
 	m.HandleFunc("POST /api/agents/{name}/restart", s.authed(s.handleAgentRestart))
 
-	m.Handle("/", s.staticHandler())
+	m.HandleFunc("/", s.handleBrowserPage)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -224,65 +222,39 @@ func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) staticHandler() http.Handler {
-	sub, err := fs.Sub(webFS, "web")
-	if err != nil {
-		panic(err)
+func (s *Server) handleBrowserPage(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+		writeErr(w, http.StatusNotFound, "接口不存在")
+		return
 	}
-	fileServer := http.FileServer(http.FS(sub))
-	// Embedded files carry no modification time, so without an ETag every
-	// page load re-downloaded the whole app. A content hash lets the browser
-	// revalidate with a 304 instead.
-	etags := map[string]string{}
-	_ = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if b, err := fs.ReadFile(sub, p); err == nil {
-				sum := sha256.Sum256(b)
-				etags[p] = `"` + hex.EncodeToString(sum[:8]) + `"`
-			}
-		}
-		return nil
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		// Unknown API paths must 404, not return the SPA shell with 200: a
-		// misspelled or removed endpoint would otherwise look like success to
-		// the page (which then parses HTML as JSON).
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			writeErr(w, http.StatusNotFound, "接口不存在")
-			return
-		}
-		p := strings.TrimPrefix(filepath.ToSlash(r.URL.Path), "/")
-		if p == "" {
-			p = "index.html"
-		}
-		if p == "manifest.webmanifest" {
-			w.Header().Set("Content-Type", "application/manifest+json")
-		}
-		if st, err := fs.Stat(sub, p); err == nil && !st.IsDir() {
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("ETag", etags[p])
-			fileServer.ServeHTTP(w, r)
-			return
-		}
-		// Single-page app: unknown paths get the shell.
-		b, err := fs.ReadFile(sub, "index.html")
-		if err != nil {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("ETag", etags["index.html"])
-		if r.Header.Get("If-None-Match") == etags["index.html"] {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		_, _ = w.Write(b)
-	})
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	lang := s.config().Language
+	if lang == "" {
+		preferred, _, _ := strings.Cut(r.Header.Get("Accept-Language"), ",")
+		preferred, _, _ = strings.Cut(preferred, ";")
+		lang = i18n.Normalize(strings.TrimSpace(preferred))
+	}
+	message := "请在 Rymesh 应用中打开。"
+	if lang != "zh" {
+		lang = "en"
+		message = TranslateEN(message)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Language", lang)
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodGet {
+		fmt.Fprintf(w, `<!doctype html>
+<html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Rymesh</title></head>
+<body><main><h1>Rymesh</h1><p>%s</p></main></body></html>`, lang, message)
+	}
 }
 
 // ---------------------------------------------------------------------------

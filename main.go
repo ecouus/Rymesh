@@ -113,15 +113,14 @@ func Main() {
 }
 
 func help() {
-	fmt.Print(T(`rymesh — 多 Agent Web 控制台（Codex CLI / Claude Code）
+	fmt.Print(T(`rymesh — 多 Agent 控制台（Codex CLI / Claude Code / Hermes Agent）
 
 用法:
-  rymesh client              在本机启动控制台（首次自动配置、注册后台服务）并免密打开浏览器
-  rymesh client open         在浏览器中打开本机控制台
+  rymesh client              在本机启动后台控制台（首次自动配置）
   rymesh node setup ...      在本机安装/升级节点（通常由客户端通过 SSH 自动执行）
   rymesh node token|add|list 管理节点令牌与远程设备
   rymesh install [选项]      在服务器上生成配置、安装 systemd、开机自启并启动
-  rymesh serve               前台运行 Web 服务（systemd 使用）
+  rymesh serve               前台运行控制台服务（systemd 使用）
   rymesh status              查看服务、Agent、任务与会话状态
   rymesh import              重新导入原生 Codex / Claude 历史会话
   rymesh tasks [--all]       查看任务
@@ -138,10 +137,10 @@ install 选项:
   --no-start          只写配置和 systemd 单元，不启动
 
 安全说明:
-  - 没有密码登录：Mac / Android 应用和 rymesh client open 用一次性票据登录，
+  - 没有密码登录：Android 应用用一次性票据登录，
     主控用节点令牌访问节点。
   - 只监听 127.0.0.1 与 EasyTier 网卡地址，不监听 0.0.0.0。
-  - Agent 的权限请求与提问出现在网页上，由你选择允许一次、本会话允许、始终允许或拒绝，
+  - Agent 的权限请求与提问出现在应用中，由你选择允许一次、本会话允许、始终允许或拒绝，
     与终端里的 CLI 一致。
 `))
 }

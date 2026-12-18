@@ -24,16 +24,16 @@ func TestNoDirectModelAPI(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "dist", ".build", "build", ".gradle", "libs", "node_modules":
+			case ".git", "dist", ".build", "build", ".gradle", "libs", "node_modules", ".dart_tool", ".tool-home", ".kotlin":
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		ext := filepath.Ext(p)
-		if ext != ".go" && ext != ".js" && ext != ".swift" && ext != ".java" && ext != ".html" {
+		if ext != ".go" && ext != ".js" && ext != ".swift" && ext != ".dart" && ext != ".kt" && ext != ".java" && ext != ".html" {
 			return nil
 		}
-		if strings.HasSuffix(p, "_test.go") {
+		if strings.HasSuffix(p, "_test.go") || strings.HasSuffix(p, "_test.dart") {
 			return nil
 		}
 		b, err := os.ReadFile(p)

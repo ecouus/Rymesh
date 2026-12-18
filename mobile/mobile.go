@@ -1,6 +1,6 @@
 // Package mobile is the gomobile binding the Android app uses: start the
 // embedded console (a hub reaching servers over SSH) and get a login URL for
-// the WebView.
+// the native client.
 package mobile
 
 import (

@@ -452,26 +452,50 @@ func TestClipPayloadKeepsPreviewOfLargeFields(t *testing.T) {
 	}
 }
 
-func TestStaticAssetsRevalidateWithETag(t *testing.T) {
-	st, err := store.OpenStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	srv := newServer(testConfig(t), "", st, log.New(io.Discard, "", 0), nil)
-	for _, path := range []string{"/app.js", "/"} {
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
-		etag := rec.Header().Get("ETag")
-		if rec.Code != 200 || etag == "" {
-			t.Fatalf("%s: code %d etag %q", path, rec.Code, etag)
+func TestBrowserPageAndAPI(t *testing.T) {
+	for _, hubOnly := range []bool{false, true} {
+		cfg := testConfig(t)
+		cfg.HubOnly = hubOnly
+		st, err := store.OpenStore(cfg.DataDir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		req := httptest.NewRequest("GET", path, nil)
-		req.Header.Set("If-None-Match", etag)
-		rec = httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
-			t.Fatalf("%s revalidation: code %d body %d", path, rec.Code, rec.Body.Len())
+		t.Cleanup(func() { st.Close() })
+		srv := newServer(cfg, "", st, log.New(io.Discard, "", 0), nil)
+		do := func(method, path, language string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Accept-Language", language)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			return rec
+		}
+		for _, tc := range []struct{ preference, lang, text string }{
+			{"en-US", "en", "Open this in the Rymesh app."},
+			{"zh-CN, en;q=0.8", "zh", "请在 Rymesh 应用中打开。"},
+		} {
+			rec := do("GET", "/", tc.preference)
+			if rec.Code != 200 || rec.Header().Get("Content-Language") != tc.lang ||
+				!strings.Contains(rec.Body.String(), tc.text) || rec.Header().Get("Set-Cookie") != "" {
+				t.Fatalf("browser page (hub=%v, language=%s): %d %s", hubOnly, tc.lang, rec.Code, rec.Body)
+			}
+		}
+		srv.updateConfig(func(c *config.Config) { c.Language = "zh" })
+		if rec := do("HEAD", "/", "en"); rec.Code != 200 || rec.Header().Get("Content-Language") != "zh" || rec.Body.Len() != 0 {
+			t.Fatalf("HEAD with language override: %d %v %s", rec.Code, rec.Header(), rec.Body)
+		}
+		for _, tc := range []struct {
+			method, path string
+			status       int
+		}{
+			{"POST", "/", 405},
+			{"GET", "/app.js", 404},
+			{"GET", "/api/unknown", 404},
+			{"GET", "/api/health", 200},
+			{"GET", "/api/bootstrap", 401},
+		} {
+			if rec := do(tc.method, tc.path, "en"); rec.Code != tc.status {
+				t.Errorf("%s %s: got %d, want %d", tc.method, tc.path, rec.Code, tc.status)
+			}
 		}
 	}
 }

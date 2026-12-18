@@ -6,7 +6,6 @@
 // Translate also works backwards from a finished message, matching it against
 // those formats and translating the filled-in parts too, so text the server
 // stored or another node sent can still be shown in the reader's language.
-// web/i18n.js does the same for the page.
 package i18n
 
 import (

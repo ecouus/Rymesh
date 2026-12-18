@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-A remote control for **Codex CLI**, **Claude Code** and **Hermes Agent** on your servers, from your phone or Mac:
+A remote control for **Codex CLI**, **Claude Code** and **Hermes Agent** on your servers, from your Android phone:
 see what they are doing, approve what they want to do, and keep talking to them.
 
 Agents run on the server on their own: close the app, lock the phone or lose the network and the task
@@ -10,7 +10,7 @@ carries on; when you come back you see what you missed.
 
 <p>
   <a href="https://github.com/ecouus/Rymesh/releases/latest"><b>⬇ Download the latest release</b></a>
-  &nbsp;·&nbsp; macOS (Apple silicon / Intel) &nbsp;·&nbsp; Android
+  &nbsp;·&nbsp; Android
 </p>
 
 > **Rymesh is only a remote control.** Every model request is sent by the official CLI on the server,
@@ -22,15 +22,14 @@ carries on; when you come back you see what you missed.
 
 ## Features
 
-- **Many servers, one app**: the Mac and the phone reach each server directly over SSH. The server only
+- **Many servers, one app**: the Android app and the headless console reach each server directly over SSH. The server only
   needs SSH open: no VPN, no public port. Switch servers at the top of the sidebar. A Mac can itself
   serve as a "server" for the phone.
 - **Three agents**: Codex CLI, Claude Code and Hermes Agent, as installed on each server.
-- **Runs in the background**: every task is its own process on the server, independent of the app, the
-  page and the connection. After a reboot, tasks are marked interrupted and never replayed on their own.
+- **Runs in the background**: every task is its own process on the server, independent of the app and the connection. After a reboot, tasks are marked interrupted and never replayed on their own.
 - **Approvals as in the CLI**: commands, file edits and permission requests show up as cards: allow once,
   allow for this conversation, or deny with a reason. Agent questions (single choice, multiple choice,
-  free text) and plan approval are answered on the page too. Pending approvals survive disconnects and
+  free text) and plan approval are answered in the app too. Pending approvals survive disconnects and
   restarts, and those waiting on other servers are collected in the notifications.
 - **Permission modes and models**: the CLIs' own modes (read-only, accept edits, plan mode…) and model
   lists, remembered per agent.
@@ -39,8 +38,6 @@ carries on; when you come back you see what you missed.
   Any conversation can be continued (a few sources are read-only, see below).
 - **Slash commands**: type `/` for the agent's commands; they are passed to the CLI as they are.
 - **Terminal and files**: open a terminal on any server, browse files, upload and download.
-- **Mac app**: its own window, a menu bar icon and a Dock badge with the number of pending items, and
-  system notifications for approvals and questions that open the card.
 - **Android app**: the whole console runs inside the app, no computer needed; follows the system's
   light or dark mode.
 - **English and Chinese**: the apps follow the system language; change it under Settings → Interface →
@@ -52,15 +49,10 @@ Get the files for your platform from [Releases](https://github.com/ecouus/Rymesh
 
 | Platform | File | Requirements |
 |---|---|---|
-| macOS | `Rymesh-macOS.zip` | macOS 13 or later, Apple silicon and Intel |
 | Android | `Rymesh-Android.apk` | Android 8.0 or later, 64-bit ARM |
 | Linux node | `rymesh_linux_amd64`, `rymesh_linux_arm64` | Usually not needed: the app uploads it when it sets up a server |
 
-**macOS**: unzip and drag `Rymesh.app` into Applications. The app is not notarized by Apple, so the first
-launch is blocked: open System Settings → Privacy & Security and click "Open Anyway", or run
-`xattr -dr com.apple.quarantine /Applications/Rymesh.app` in a terminal.
-
-**Android**: install the APK and allow "install unknown apps" when asked.
+**Android**. Install the APK and allow “install unknown apps” when asked.
 
 `SHA256SUMS` in each release lists the files' checksums.
 
@@ -81,23 +73,17 @@ launch is blocked: open System Settings → Privacy & Security and click "Open A
    refused.
 3. **Tap Deploy node**. The app uploads the node program and installs it in `~/.rymesh` (systemd for
    root, `systemctl --user` for other users, launchd on macOS). A server that already has it is upgraded
-   in place and keeps its pairing, so a Mac and a phone can share a server.
+   in place and keeps its pairing, so a computer and a phone can share a server.
 4. **Start**: pick an agent and a working directory, and send a message.
 
-**Moving your servers from the computer to the phone**: on the phone, Settings → Import devices
-→ Scan QR code; the phone shows a 16-character pairing code. On the computer,
-Settings → Export devices → Show QR code, type in that pairing code, then scan the
-QR code that appears with the phone. The QR code is sealed with the phone's pairing code and the
-computer's screen never shows any secret, so a photo or recording of that screen opens nothing; the code
-hides itself after two minutes. You can also export a `.rymesh` file and import it on the other device
-with its decryption code; send the code separately from the file.
+**Moving servers between Android devices**. In Settings, use Import devices on the receiving device and Export devices on the sending device. Use the receiver’s pairing code to seal a QR export, or export a .rymesh file and send its decryption code separately.
 
 ### Using a Mac as the phone's server
 
 The Mac needs no public IP, only an SSH connection the phone can reach (same Wi-Fi, Tailscale, EasyTier,
 or port 22 forwarded).
 
-1. On the Mac: System Settings → General → Sharing → turn on Remote Login, and keep the Rymesh app
+1. On the Mac: System Settings → General → Sharing → turn on Remote Login, and keep `rymesh client`
    running.
 2. On the phone: add the Mac as a server with its address and user name, confirm the fingerprint and
    deploy. When deploy finds Rymesh running there it installs nothing and only asks it for a pairing
@@ -122,22 +108,22 @@ sent meanwhile are queued. Different conversations run in parallel (up to 4 by d
 ## How it works
 
 ```text
-Mac app / Android app (built-in hub, listens on this device only)
+Android app / rymesh client (built-in hub, listens on this device only)
       │  SSH (pinned host key)
       ▼
 Server: rymesh node (listens on 127.0.0.1 only)
       │  SQLite: conversations, tasks, events, approvals
       ▼
-rymesh run-task (one process per task, separate from the web service)
+rymesh run-task (one process per task, separate from the console service)
       ├── codex app-server
       ├── claude -p --input-format stream-json --permission-prompt-tool stdio
       └── hermes acp
 ```
 
-- **The web service only controls and shows.** Each task runs in a process of its own; restarting or
-  upgrading the web service does not touch it.
+- **The console service only controls and shows.** Each task runs in a process of its own; restarting or
+  upgrading the console service does not touch it.
 - **Events reach disk before the database.** The task process writes the agent's output line by line
-  to a log, which is then read into the database; a page that reconnects resumes from the last event it
+  to a log, which is then read into the database; a client that reconnects resumes from the last event it
   saw.
 - **Continuing uses the CLI's own session.** The console's history is for display; the real context is
   carried by the CLI's native session.
@@ -158,7 +144,7 @@ rymesh run-task (one process per task, separate from the web service)
   Keystore), and no page or API returns them.
 - No Codex / Claude / Hermes account credentials are ever read or stored; when importing Hermes history,
   Hermes is asked to redact secrets in the chats first.
-- In the default permission modes, risky actions must be approved on the page. "Dangerous" modes must be
+- In the default permission modes, risky actions must be approved in the app. "Dangerous" modes must be
   chosen explicitly each time, and every task records the mode it ran in.
 
 ## Building from source
@@ -169,23 +155,22 @@ Requires Go 1.26 or later.
 make build      # the command-line program, ./rymesh
 make test       # go vet + go test -race
 make dist       # programs for every platform (including the Linux nodes the apps carry) → dist/
-make macos      # the Mac app → macos/dist.noindex/Rymesh.app (needs the Xcode command line tools)
 make android    # the Android APK → dist/Rymesh-Android.apk
 make release    # every release file and its checksum → dist/release/
 ```
 
-Android also needs the Android SDK and NDK, and gomobile:
+Android also needs Flutter, Java 17 or newer, the Android SDK (API 36) and NDK, and gomobile:
 
 ```bash
-export ANDROID_HOME=~/Library/Android/sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/<version> \
+export ANDROID_HOME=~/Library/Android/sdk
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/<version> \
        JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 go install golang.org/x/mobile/cmd/gomobile@latest golang.org/x/mobile/cmd/gobind@latest
 ```
 
-Without a release key configured, the APK is signed with your local debug key.
+Configure the existing release signing key with `rymesh.keystore`, `rymesh.keyAlias`, `rymesh.storePassword` and `rymesh.keyPassword` in `~/.gradle/gradle.properties`. Without these settings, Gradle uses the local debug key. Install over the existing Rymesh app using an APK signed with the same key to keep devices, SSH keys and settings.
 
-Without the apps, a computer can use the command line alone: `rymesh client` starts the local console
-and opens it in the browser.
+On a computer, `rymesh client` starts the local console in the background. Open Rymesh on Android to manage its nodes. A browser visiting the console or a node displays a short notice to use the app.
 
 ### Layout
 
@@ -198,9 +183,7 @@ internal/
   ingest/        storing and normalizing task events
   store/         SQLite: conversations, tasks, events, approvals, the encrypted vault
   config/ sshconn/ sys/ util/
-web/             the front end (no build step)
-macos/           the Mac app (Swift)
-android/         the Android app
+flutter_app/     the native Android app
 mobile/          gomobile bindings for Android
 ```
 

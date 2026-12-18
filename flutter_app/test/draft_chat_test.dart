@@ -52,7 +52,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(requests, isEmpty);
+    expect(requests.where((r) => r.startsWith('POST ')), isEmpty);
     expect(find.byKey(const Key('draft-cwd-chip')), findsOneWidget);
     expect(find.text('default'), findsOneWidget);
 
@@ -62,12 +62,11 @@ void main() {
     await tester.tap(find.byKey(const Key('draft-cwd-save')));
     await tester.pumpAndSettle();
     expect(find.text('new'), findsOneWidget);
-    expect(requests, isEmpty);
+    expect(requests.where((r) => r.startsWith('POST ')), isEmpty);
 
     await tester.enterText(find.byKey(const Key('composer-field')), 'hello');
     await tester.tap(find.byKey(const Key('send-button')));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(requests.first, 'POST /api/sessions');
     expect(requests.where((r) => r == 'POST /api/sessions'), hasLength(1));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));

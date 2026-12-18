@@ -14,7 +14,8 @@ import (
 // handleAgentCommands lists the commands the composer offers after "/".
 func (s *Server) handleAgentCommands(w http.ResponseWriter, r *http.Request) {
 	var out []agent.CommandInfo
-	switch r.PathValue("name") {
+	agentName := r.PathValue("name")
+	switch agentName {
 	case "codex":
 		out = agent.CodexCommands
 	case "claude":
@@ -36,16 +37,20 @@ func (s *Server) handleAgentCommands(w http.ResponseWriter, r *http.Request) {
 			out = append(out, agent.CommandInfo{Name: n, Description: agent.ClaudeCommandText[n]})
 		}
 		out = append(out, agent.CommandInfo{Name: "new", Description: agent.ClaudeCommandText["new"]})
-	case "hermes":
-		// What Hermes announced in its last session (ACP available commands).
+	case "hermes", "agy", "pi", "dsh":
+		// What the ACP agent announced in its last session (available commands).
 		var list []struct {
 			Name        string `json:"name"`
 			Description string `json:"description"`
 		}
-		_ = json.Unmarshal([]byte(s.store.GetMeta(agent.HermesCommandsMeta)), &list)
+		metaKey := map[string]string{
+			"hermes": agent.HermesCommandsMeta,
+			"agy":    agent.AgyCommandsMeta,
+			"pi":     agent.PiCommandsMeta,
+			"dsh":    agent.DshCommandsMeta,
+		}[agentName]
+		_ = json.Unmarshal([]byte(s.store.GetMeta(metaKey)), &list)
 		for _, c := range list {
-			// steer and queue act on a turn still running; a console task is
-			// over by the time another message can be sent.
 			if c.Name != "" && c.Name != "steer" && c.Name != "queue" {
 				out = append(out, agent.CommandInfo{Name: c.Name, Description: c.Description})
 			}
@@ -62,7 +67,7 @@ func (s *Server) handleAgentCommands(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAgentModels(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	name := r.PathValue("name")
-	if name != "claude" && name != "codex" && name != "hermes" {
+	if name != "claude" && name != "codex" && name != "hermes" && name != "agy" && name != "pi" && name != "dsh" {
 		writeErr(w, 404, "未知 Agent")
 		return
 	}
@@ -76,12 +81,30 @@ func (s *Server) handleAgentModels(w http.ResponseWriter, r *http.Request) {
 		list, err = agent.CodexModelList(r.Context(), a.Binary)
 	case "hermes":
 		list, err = agent.HermesModelList(r.Context(), a.Binary)
+	case "agy":
+		list, err = agent.AgyModelList(r.Context(), a.Binary)
+	case "pi":
+		list, err = agent.PiModelList(r.Context(), a.Binary)
+	case "dsh":
+		list, err = agent.DshModelList(r.Context(), a.Binary)
 	}
 	if err != nil {
 		writeErr(w, 502, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"models": list})
+}
+
+// handleAgentDetails returns read-only default model, MCP servers, and Skills.
+func (s *Server) handleAgentDetails(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	name := r.PathValue("name")
+	info, ok := s.agents.Get(name)
+	if !ok {
+		writeErr(w, 404, "未知 Agent")
+		return
+	}
+	writeJSON(w, 200, agent.InspectAgentDetails(r.Context(), "", info))
 }
 
 // handleLocalCommand answers the commands the console handles without

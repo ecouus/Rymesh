@@ -540,10 +540,18 @@ func (ing *Ingestor) applyNativeState(t *store.Task, raw any) {
 			}
 		}
 	}
-	if t.Agent == "hermes" && util.Str(m["acp"]) == "commands" {
+	if (t.Agent == "hermes" || t.Agent == "agy" || t.Agent == "pi" || t.Agent == "dsh") && util.Str(m["acp"]) == "commands" {
 		p, _ := m["payload"].(map[string]any)
 		if b, err := json.Marshal(p["commands"]); err == nil && string(b) != "null" {
-			_ = ing.store.SetMeta(agent.HermesCommandsMeta, string(b))
+			metaKey := map[string]string{
+				"hermes": agent.HermesCommandsMeta,
+				"agy":    agent.AgyCommandsMeta,
+				"pi":     agent.PiCommandsMeta,
+				"dsh":    agent.DshCommandsMeta,
+			}[t.Agent]
+			if metaKey != "" {
+				_ = ing.store.SetMeta(metaKey, string(b))
+			}
 		}
 	}
 	if id := agent.ExtractNativeID(raw); id != "" {
@@ -709,7 +717,7 @@ func normalizeEvent(agent string, raw any, ts string) []normEvent {
 		return normalizeCodex(raw)
 	case "claude":
 		return normalizeClaude(raw)
-	case "hermes":
+	case "hermes", "agy", "pi", "dsh":
 		return normalizeACP(raw)
 	}
 	return []normEvent{{Kind: "raw", Payload: raw}}
@@ -860,6 +868,10 @@ func normalizeCodexRPC(method string, params map[string]any) []normEvent {
 				return []normEvent{{Kind: "assistant", Payload: map[string]any{"text": txt}}}
 			}
 		}
+	case "rymesh/delta":
+		if txt := util.Str(params["text"]); txt != "" {
+			return []normEvent{{Kind: "assistant_delta", Payload: map[string]any{"text": txt}}}
+		}
 	case "rymesh/reply":
 		// console: written by Rymesh, not the model, so the page may translate it.
 		return []normEvent{{Kind: "assistant", Payload: map[string]any{"text": util.Str(params["text"]), "console": true}}}
@@ -906,7 +918,7 @@ func normalizeACP(raw any) []normEvent {
 	}
 	p, _ := m["payload"].(map[string]any)
 	switch kind := util.Str(m["acp"]); kind {
-	case "assistant", "thinking", "tool", "notice", "error":
+	case "assistant", "assistant_delta", "thinking", "tool", "notice", "error":
 		return []normEvent{{Kind: kind, Payload: p}}
 	case "usage":
 		u, _ := p["usage"].(map[string]any)

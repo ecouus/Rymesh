@@ -45,6 +45,7 @@ type acpSession struct {
 	setup     []acpCall // mode/model changes before the prompt
 	text      strings.Builder
 	thought   strings.Builder
+	lastDelta time.Time
 	tools     map[string]map[string]any // tool calls seen, by id
 	// inTurn is set once the prompt is sent. Loading a session replays its
 	// history as updates first; those are not part of this turn.
@@ -325,9 +326,21 @@ func (c *acpSession) handleUpdate(params json.RawMessage) {
 	}
 	switch kind {
 	case "agent_message_chunk":
+		chunk := acpText(u["content"])
+		if chunk == "" {
+			return
+		}
 		c.state.Lock()
-		c.text.WriteString(acpText(u["content"]))
+		c.text.WriteString(chunk)
+		var snapshot string
+		if time.Since(c.lastDelta) >= 150*time.Millisecond {
+			c.lastDelta = time.Now()
+			snapshot = c.text.String()
+		}
 		c.state.Unlock()
+		if snapshot != "" {
+			c.event("assistant_delta", map[string]any{"text": snapshot})
+		}
 	case "agent_thought_chunk":
 		c.state.Lock()
 		c.thought.WriteString(acpText(u["content"]))

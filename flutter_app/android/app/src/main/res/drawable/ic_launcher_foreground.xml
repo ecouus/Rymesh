@@ -4,7 +4,9 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="512" android:viewportHeight="512">
-    <path android:pathData="M172,190 L232,256 L172,322 M268,322 L344,322"
-        android:strokeColor="#FFFFFF" android:strokeWidth="34"
-        android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <group android:pivotX="256" android:pivotY="256" android:scaleX="0.90" android:scaleY="0.90">
+        <path android:pathData="M146,190 L206,256 L146,322 M294,322 L370,322"
+            android:strokeColor="#171718" android:strokeWidth="35"
+            android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
 </vector>

@@ -41,9 +41,11 @@ type codexSession struct {
 	model    string
 	items    map[string]json.RawMessage // fileChange items, for their approval cards
 	usage    json.RawMessage
-	status   string
-	message  string
-	finished bool
+	status    string
+	message   string
+	finished  bool
+	deltaText strings.Builder
+	lastDelta time.Time
 }
 
 func newCodexSession(spec TaskSpec, control string, w *eventWriter, stdin io.WriteCloser,
@@ -358,6 +360,26 @@ var codexLogged = map[string]bool{
 
 func (c *codexSession) handleNotification(method string, params json.RawMessage, line []byte) {
 	switch method {
+	case "item/agentMessage/delta":
+		var p struct {
+			Delta string `json:"delta"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Delta != "" {
+			c.state.Lock()
+			c.deltaText.WriteString(p.Delta)
+			var snapshot string
+			if time.Since(c.lastDelta) >= 150*time.Millisecond {
+				c.lastDelta = time.Now()
+				snapshot = c.deltaText.String()
+			}
+			c.state.Unlock()
+			if snapshot != "" {
+				c.w.append(map[string]any{
+					"method": "rymesh/delta",
+					"params": map[string]any{"text": snapshot},
+				})
+			}
+		}
 	case "item/started":
 		var p struct {
 			Item struct {
@@ -386,8 +408,15 @@ func (c *codexSession) handleNotification(method string, params json.RawMessage,
 		c.usage = p.TokenUsage.Last
 		c.state.Unlock()
 		return
+	case "item/completed":
+		c.state.Lock()
+		c.deltaText.Reset()
+		c.lastDelta = time.Time{}
+		c.state.Unlock()
 	case "turn/completed":
 		c.state.Lock()
+		c.deltaText.Reset()
+		c.lastDelta = time.Time{}
 		usage := c.usage
 		c.state.Unlock()
 		if len(usage) > 0 {

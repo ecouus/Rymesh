@@ -347,6 +347,19 @@ class RymeshApi {
         ))['models'],
       );
 
+  Future<Json> agentDetails(String agent, {String node = 'local'}) => _request(
+    'GET',
+    '/api/agents/${Uri.encodeComponent(agent)}/details',
+    node: node,
+  );
+
+  Future<Json> rescanAgents({String node = 'local'}) => _request(
+    'POST',
+    '/api/agents/rescan',
+    body: const {},
+    node: node,
+  );
+
   Future<Json> saveSessionSettings(
     String id,
     Json settings, {

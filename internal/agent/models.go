@@ -252,9 +252,28 @@ func parseCodexModels(result json.RawMessage) ([]ModelChoice, error) {
 // them. Nothing is prompted, and Hermes keeps no record of a session that
 // never ran a turn.
 func HermesModelList(ctx context.Context, bin string) ([]ModelChoice, error) {
+	return acpModelList(ctx, bin, "Hermes", "acp")
+}
+
+// AgyModelList asks `agy acp --stdio` for its available models.
+func AgyModelList(ctx context.Context, bin string) ([]ModelChoice, error) {
+	return acpModelList(ctx, bin, "Antigravity", "acp", "--stdio")
+}
+
+// PiModelList asks `pi acp` for its available models.
+func PiModelList(ctx context.Context, bin string) ([]ModelChoice, error) {
+	return acpModelList(ctx, bin, "Pi", "acp")
+}
+
+// DshModelList asks `dsh --profile acp` for its available models.
+func DshModelList(ctx context.Context, bin string) ([]ModelChoice, error) {
+	return acpModelList(ctx, bin, "DeepSeek Harness", "--profile", "acp")
+}
+
+func acpModelList(ctx context.Context, bin, label string, args ...string) ([]ModelChoice, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	in, out, cleanup, err := startModelQuery(ctx, bin, "acp")
+	in, out, cleanup, err := startModelQuery(ctx, bin, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +299,7 @@ func HermesModelList(ctx context.Context, bin string) ([]ModelChoice, error) {
 			continue
 		}
 		if m.Error != nil {
-			return nil, fmt.Errorf("Hermes 模型查询失败：%s", m.Error.Message)
+			return nil, fmt.Errorf("%s 模型查询失败：%s", label, m.Error.Message)
 		}
 		switch m.ID {
 		case 1:
@@ -298,7 +317,7 @@ func HermesModelList(ctx context.Context, bin string) ([]ModelChoice, error) {
 	if sc.Err() != nil {
 		return nil, sc.Err()
 	}
-	return nil, errors.New("Hermes 没有返回模型列表")
+	return nil, fmt.Errorf("%s 没有返回模型列表", label)
 }
 
 func parseACPModels(result json.RawMessage) ([]ModelChoice, error) {

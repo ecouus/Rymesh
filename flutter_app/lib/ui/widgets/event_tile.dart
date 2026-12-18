@@ -7,6 +7,7 @@ import '../../api/models.dart';
 import '../strings.dart';
 import '../theme.dart';
 import 'chrome.dart';
+import 'motion.dart';
 
 class EventTile extends StatelessWidget {
   const EventTile({
@@ -181,6 +182,8 @@ class EventTile extends StatelessWidget {
           ),
         );
       case 'assistant':
+      case 'assistant_delta':
+        final streaming = event.kind == 'assistant_delta';
         return Padding(
           padding: const EdgeInsets.only(top: 2, bottom: 6, right: 24),
           child: Align(
@@ -197,7 +200,9 @@ class EventTile extends StatelessWidget {
                 children: [
                   MarkdownBody(
                     key: ValueKey(Theme.of(context).brightness),
-                    data: p['console'] == true ? tr(text) : text,
+                    data: streaming
+                        ? '$text▍'
+                        : (p['console'] == true ? tr(text) : text),
                     selectable: true,
                     styleSheet: MarkdownStyleSheet(
                       p: TextStyle(
@@ -226,6 +231,12 @@ class EventTile extends StatelessWidget {
                         Expanded(child: footer!)
                       else
                         const Spacer(),
+                      if (!streaming)
+                        AnimatedCopyButton(
+                          text: p['console'] == true ? tr(text) : text,
+                          tooltip: tr('复制'),
+                          size: 16,
+                        ),
                       Text(
                         clockOf(event.ts),
                         style: TextStyle(

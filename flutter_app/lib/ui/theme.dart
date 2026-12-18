@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 class RymeshTheme {
@@ -8,7 +7,7 @@ class RymeshTheme {
   static const cardRadius = 16.0;
   static const bubbleRadius = 18.0;
   static const composerRadius = 22.0;
-  static const groupRadius = 14.0;
+  static const groupRadius = 20.0;
   static const motion = Duration(milliseconds: 200);
 
   static Color outgoing(ColorScheme colors) =>
@@ -45,8 +44,8 @@ class RymeshTheme {
       _dark(c) ? const Color(0xff3b64d8) : const Color(0xff3d6bf0);
   static const status = Color(0xff3d6bf0);
 
-  /// Round agent avatar: the real brand mark for Claude and Codex (Simple
-  /// Icons, CC0), a soft tinted glyph for any other agent.
+  /// Round agent avatar: HD brand marks for Claude, Codex, Hermes (and sleek
+  /// orbit mark for Antigravity / agy).
   static Widget agentGlyph(
     BuildContext context,
     String agent, {
@@ -54,49 +53,89 @@ class RymeshTheme {
   }) {
     final colors = Theme.of(context).colorScheme;
     final dark = _dark(context);
-    Widget disc(Color fill, Widget child) => Container(
+    Widget photoDisc(
+      String asset, {
+      Color? bg,
+      double padding = 0,
+      double scale = 1.0,
+    }) => Container(
       width: size,
       height: size,
-      alignment: Alignment.center,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: fill,
+        color: bg ?? Colors.white,
         border: Border.all(color: colors.outline, width: .5),
       ),
-      child: child,
-    );
-    Widget mark(String file, Color color) => SvgPicture.asset(
-      'assets/agents/$file.svg',
-      width: size * .52,
-      height: size * .52,
-      colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: EdgeInsets.all(padding),
+        child: Transform.scale(
+          scale: scale,
+          child: Image.asset(
+            asset,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, _, _) => Icon(
+              Icons.smart_toy_outlined,
+              size: size * .48,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
     );
     switch (agent) {
       case 'claude':
-        return disc(
-          dark ? const Color(0xff3a2a22) : const Color(0xfffbeee8),
-          mark('claude', const Color(0xffd97757)),
+        return photoDisc(
+          'assets/agents/claude.png',
+          bg: dark ? const Color(0xff3a2a22) : const Color(0xfffbeee8),
+          padding: size * .19,
         );
       case 'codex':
+        return photoDisc(
+          'assets/agents/codex.png',
+          bg: Colors.white,
+          scale: 1.15,
+        );
+      case 'hermes':
+        return photoDisc(
+          'assets/agents/hermes.png',
+          bg: Colors.white,
+          scale: 1.10,
+        );
+      case 'pi':
+        return photoDisc(
+          'assets/agents/pi.png',
+          bg: Colors.white,
+          padding: size * .14,
+        );
+      case 'dsh':
+        return photoDisc(
+          'assets/agents/dsh.png',
+          bg: Colors.white,
+          scale: 1.12,
+        );
+      case 'agy':
         return Container(
           width: size,
           height: size,
+          alignment: Alignment.center,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(color: colors.outline, width: .5),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xff4285f4), Color(0xff7b61ff)],
+            ),
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Image.asset(
-            'assets/agents/codex.png',
-            fit: BoxFit.cover,
-            filterQuality: FilterQuality.medium,
+          child: Icon(
+            Icons.auto_awesome,
+            color: Colors.white,
+            size: size * .50,
           ),
         );
     }
-    final tint = switch (agent) {
-      'hermes' => const Color(0xffd6477d),
-      _ => colors.onSurfaceVariant,
-    };
     return Container(
       width: size,
       height: size,
@@ -104,18 +143,11 @@ class RymeshTheme {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         border: Border.all(color: colors.outline, width: .5),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            tint.withValues(alpha: dark ? .30 : .10),
-            tint.withValues(alpha: dark ? .12 : .28),
-          ],
-        ),
+        color: colors.surfaceContainerHigh,
       ),
       child: Icon(
-        agent == 'hermes' ? Icons.flight_outlined : Icons.smart_toy_outlined,
-        color: tint,
+        Icons.smart_toy_outlined,
+        color: colors.onSurfaceVariant,
         size: size * .46,
       ),
     );

@@ -96,7 +96,7 @@ func TestACPSessionTurn(t *testing.T) {
 			} `json:"payload"`
 		}
 		_ = json.Unmarshal([]byte(line), &env)
-		if env.Payload.ACP == "" {
+		if env.Payload.ACP == "" || env.Payload.ACP == "assistant_delta" {
 			continue
 		}
 		kinds = append(kinds, env.Payload.ACP)

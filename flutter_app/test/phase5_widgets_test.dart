@@ -162,8 +162,7 @@ void settingsWidgetTests({
           return _fixture(req);
       }
     });
-    await _category(tester, 'keys');
-    await _tap(tester, find.widgetWithText(OutlinedButton, 'SSH keys'));
+    await _category(tester, 'devices');
     await _tap(tester, find.byTooltip('Import key'));
     expect(
       find.descendant(

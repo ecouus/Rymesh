@@ -73,7 +73,13 @@ flutter:
 
   assets:
     - assets/agents/claude.svg
+    - assets/agents/claude.png
     - assets/agents/codex.png
+    - assets/agents/hermes.png
+    - assets/agents/pi.png
+    - assets/agents/dsh.png
+    - assets/office/office_a_day.jpg
+    - assets/office/sprites/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

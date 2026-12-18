@@ -17,9 +17,15 @@ import '../theme.dart';
 import '../widgets/chrome.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.state, this.scanQrCode});
+  const SettingsScreen({
+    super.key,
+    required this.state,
+    this.scanQrCode,
+    this.embedded = false,
+  });
   final AppState state;
   final Future<String?> Function(String code)? scanQrCode;
+  final bool embedded;
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -32,6 +38,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<Json> devices = [], keys = [], hosts = [];
   bool loading = true;
   String? failure;
+  String? _checkingUpdateAgent;
+  String? _checkedSuccessAgent;
   RymeshApi get api => widget.state.api!;
   String t(String key) => S.of(context, key);
 
@@ -191,155 +199,224 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final direct = device != null && device['transport'] != 'ssh';
     String keyPath = (device?['key_path'] ?? host?['key_path'] ?? '')
         .toString();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, set) => AlertDialog(
-          title: Text(t(device == null ? 'addServer' : 'edit')),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: name,
-                  decoration: InputDecoration(labelText: t('name')),
-                ),
-                if (!direct) ...[
-                  TextField(
-                    controller: address,
-                    decoration: InputDecoration(labelText: t('host')),
-                  ),
-                  TextField(
-                    controller: user,
-                    decoration: InputDecoration(labelText: t('username')),
-                  ),
-                  TextField(
-                    controller: port,
-                    decoration: InputDecoration(labelText: t('port')),
-                  ),
-                  ExpansionTile(
-                    title: Text(t('advanced')),
-                    children: [
-                      TextField(
-                        controller: remotePort,
-                        keyboardType: TextInputType.number,
-                        decoration: InputDecoration(labelText: t('nodePort')),
-                      ),
-                    ],
-                  ),
-                  SwitchListTile(
-                    title: Text(t('usePassword')),
-                    value: usePassword,
-                    onChanged: (v) => set(() => usePassword = v),
-                  ),
-                  if (usePassword)
-                    TextField(
-                      controller: password,
-                      obscureText: true,
-                      decoration: InputDecoration(labelText: t('password')),
-                    ),
-                  ...[
-                    DropdownButtonFormField<String>(
-                      key: ValueKey((keyId, keyPath, useAgent)),
-                      initialValue: useAgent
-                          ? 'agent'
-                          : keyId != null
-                          ? 'id:$keyId'
-                          : keyPath,
-                      isExpanded: true,
-                      decoration: InputDecoration(labelText: t('keys')),
-                      items: [
-                        DropdownMenuItem(
-                          value: '',
-                          child: Text(t('selectKey')),
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, set) {
+            final colors = Theme.of(ctx).colorScheme;
+            InputDecoration cleanField(String label) => InputDecoration(
+              labelText: label,
+              filled: true,
+              fillColor: colors.surfaceContainerLow,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
+            );
+            Widget div() => Divider(
+              height: 0.5,
+              indent: 16,
+              color: colors.outlineVariant,
+            );
+            return _grouped(
+              Scaffold(
+                appBar: AppBar(
+                  leading: const HeaderBack(),
+                  title: Text(t(device == null ? 'addServer' : 'edit')),
+                  actions: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        style: FilledButton.styleFrom(
+                          shape: const StadiumBorder(),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
                         ),
-                        if (inventory['agent'] == true || useAgent)
-                          const DropdownMenuItem(
-                            value: 'agent',
-                            child: Text('ssh-agent'),
-                          ),
-                        for (final key in keyChoices)
-                          DropdownMenuItem(
-                            value: 'id:${key['id']}',
-                            child: Text(key['name'].toString()),
-                          ),
-                        for (final key in detected.where(
-                          (k) => k['imported'] != true,
-                        ))
-                          DropdownMenuItem(
-                            value: key['path'] as String,
-                            child: Text(key['name'].toString()),
-                          ),
-                        if (keyPath.isNotEmpty &&
-                            !detected.any(
-                              (k) =>
-                                  k['path'] == keyPath && k['imported'] != true,
-                            ))
-                          DropdownMenuItem(
-                            value: keyPath,
-                            child: Text(
-                              keyPath,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: (choice) => report(() async {
-                        if (choice == null) return;
-                        final file = detected
-                            .where((key) => key['path'] == choice)
-                            .firstOrNull;
-                        final imported = file?['encrypted'] == true
-                            ? await importKey(file!)
-                            : null;
-                        if (!ctx.mounted ||
-                            (file?['encrypted'] == true && imported == null)) {
-                          return;
-                        }
-                        set(() {
-                          if (imported != null) keyChoices.add(imported);
-                          useAgent = choice == 'agent';
-                          keyId =
-                              imported?['id'] as String? ??
-                              (choice.startsWith('id:')
-                                  ? choice.substring(3)
-                                  : null);
-                          keyPath = useAgent || keyId != null ? '' : choice;
-                        });
-                      }),
-                    ),
-                    TextButton(
-                      onPressed: () async {
-                        final label = await ask(t('generateKey'));
-                        if (label == null || !ctx.mounted) return;
-                        await report(() async {
-                          final response = await api.generateSshKey(label);
-                          if (!ctx.mounted) return;
-                          final key = response['key'] as Json;
-                          set(() {
-                            keyChoices.add(key);
-                            keyId = key['id'] as String;
-                            keyPath = '';
-                            useAgent = false;
-                          });
-                        });
-                      },
-                      child: Text(t('generateKey')),
+                        child: Text(S.of(ctx, device == null ? 'create' : 'save')),
+                      ),
                     ),
                   ],
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(S.of(ctx, 'cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(S.of(ctx, device == null ? 'create' : 'save')),
-            ),
-          ],
+                ),
+                body: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                  children: [
+                    _sectionHeader(t('connection')),
+                    const SizedBox(height: 6),
+                    GroupCard(
+                      margin: EdgeInsets.zero,
+                      children: [
+                        TextField(
+                          controller: name,
+                          decoration: cleanField(t('name')),
+                        ),
+                        if (!direct) ...[
+                          div(),
+                          TextField(
+                            controller: address,
+                            decoration: cleanField(t('host')),
+                          ),
+                          div(),
+                          TextField(
+                            controller: user,
+                            decoration: cleanField(t('username')),
+                          ),
+                          div(),
+                          TextField(
+                            controller: port,
+                            keyboardType: TextInputType.number,
+                            decoration: cleanField(t('port')),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (!direct) ...[
+                      const SizedBox(height: 12),
+                      _sectionHeader(t('authentication')),
+                      const SizedBox(height: 6),
+                      GroupCard(
+                        margin: EdgeInsets.zero,
+                        children: [
+                          SwitchListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 2,
+                            ),
+                            title: Text(t('usePassword')),
+                            value: usePassword,
+                            onChanged: (v) => set(() => usePassword = v),
+                          ),
+                          if (usePassword) ...[
+                            div(),
+                            TextField(
+                              controller: password,
+                              obscureText: true,
+                              decoration: cleanField(t('password')),
+                            ),
+                          ],
+                          div(),
+                          DropdownButtonFormField<String>(
+                            key: ValueKey((keyId, keyPath, useAgent)),
+                            initialValue: useAgent
+                                ? 'agent'
+                                : keyId != null
+                                ? 'id:$keyId'
+                                : keyPath,
+                            isExpanded: true,
+                            decoration: cleanField(t('keys')),
+                            items: [
+                              DropdownMenuItem(
+                                value: '',
+                                child: Text(t('selectKey')),
+                              ),
+                              if (inventory['agent'] == true || useAgent)
+                                const DropdownMenuItem(
+                                  value: 'agent',
+                                  child: Text('ssh-agent'),
+                                ),
+                              for (final key in keyChoices)
+                                DropdownMenuItem(
+                                  value: 'id:${key['id']}',
+                                  child: Text(key['name'].toString()),
+                                ),
+                              for (final key in detected.where(
+                                (k) => k['imported'] != true,
+                              ))
+                                DropdownMenuItem(
+                                  value: key['path'] as String,
+                                  child: Text(key['name'].toString()),
+                                ),
+                              if (keyPath.isNotEmpty &&
+                                  !detected.any(
+                                    (k) =>
+                                        k['path'] == keyPath &&
+                                        k['imported'] != true,
+                                  ))
+                                DropdownMenuItem(
+                                  value: keyPath,
+                                  child: Text(
+                                    keyPath,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            onChanged: (choice) => report(() async {
+                              if (choice == null) return;
+                              final file = detected
+                                  .where((key) => key['path'] == choice)
+                                  .firstOrNull;
+                              final imported = file?['encrypted'] == true
+                                  ? await importKey(file!)
+                                  : null;
+                              if (!ctx.mounted ||
+                                  (file?['encrypted'] == true &&
+                                      imported == null)) {
+                                return;
+                              }
+                              set(() {
+                                if (imported != null) keyChoices.add(imported);
+                                useAgent = choice == 'agent';
+                                keyId =
+                                    imported?['id'] as String? ??
+                                    (choice.startsWith('id:')
+                                        ? choice.substring(3)
+                                        : null);
+                                keyPath = useAgent || keyId != null
+                                    ? ''
+                                    : choice;
+                              });
+                            }),
+                          ),
+                          div(),
+                          ListTile(
+                            leading: const Icon(
+                              Icons.vpn_key_outlined,
+                              size: 20,
+                            ),
+                            title: Text(t('generateKey')),
+                            trailing: const Icon(Icons.add, size: 20),
+                            onTap: () async {
+                              final label = await ask(t('generateKey'));
+                              if (label == null || !ctx.mounted) return;
+                              await report(() async {
+                                final response = await api.generateSshKey(
+                                  label,
+                                );
+                                if (!ctx.mounted) return;
+                                final key = response['key'] as Json;
+                                set(() {
+                                  keyChoices.add(key);
+                                  keyId = key['id'] as String;
+                                  keyPath = '';
+                                  useAgent = false;
+                                });
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _sectionHeader(t('advanced')),
+                      const SizedBox(height: 6),
+                      GroupCard(
+                        margin: EdgeInsets.zero,
+                        children: [
+                          TextField(
+                            controller: remotePort,
+                            keyboardType: TextInputType.number,
+                            decoration: cleanField(t('nodePort')),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -866,7 +943,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> checkUpdate(String name) async {
     final node = widget.state.node;
-    final updates = await api.agentUpdates(node: node);
+    setState(() => _checkingUpdateAgent = name);
+    final List<Json> updates;
+    try {
+      updates = await api.agentUpdates(node: node);
+      if (mounted) {
+        setState(() {
+          _checkingUpdateAgent = null;
+          _checkedSuccessAgent = name;
+        });
+        Future<void>.delayed(const Duration(milliseconds: 1200), () {
+          if (mounted && _checkedSuccessAgent == name) {
+            setState(() => _checkedSuccessAgent = null);
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _checkingUpdateAgent = null);
+      rethrow;
+    }
     final update = updates.where((item) => item['name'] == name).firstOrNull;
     if (!mounted || update == null) return;
     if (update['error'] != null) throw StateError(update['error'].toString());
@@ -965,54 +1060,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _shell(String title, List<Widget> Function() children) => _grouped(
-    Scaffold(
-      appBar: AppBar(
-        leading: const HeaderBack(),
-        title: Text(title),
-        actions: [
-          HeaderButton(onPressed: load, icon: const Icon(Icons.refresh)),
-          const SizedBox(width: 8),
-        ],
+  Widget _shell(
+    String title,
+    List<Widget> Function() children, {
+    bool root = false,
+    Future<void> Function()? onRefresh,
+  }) {
+    final hideBack = widget.embedded && root;
+    return _grouped(
+      Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: !hideBack,
+          leading: hideBack ? null : const HeaderBack(),
+          title: Text(title),
+        ),
+        body: loading
+            ? const Center(child: CircularProgressIndicator())
+            : failure != null
+            ? Center(
+                child: TextButton(onPressed: load, child: Text(failure!)),
+              )
+            : RefreshIndicator(
+                onRefresh: onRefresh ?? load,
+                child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    16,
+                    16,
+                    hideBack ? 104 : 16,
+                  ),
+                  children: _spaced(children()),
+                ),
+              ),
       ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : failure != null
-          ? Center(
-              child: TextButton(onPressed: load, child: Text(failure!)),
-            )
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: _spaced(children()),
-            ),
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) => _shell(t('settings'), () {
     final agentCount = (settings['agents'] as List? ?? const []).length;
     final mode = widget.state.themeMode;
     return [
+      _sectionHeader(t('connection')),
       GroupCard(
         margin: EdgeInsets.zero,
         children: [
           _categoryRow(
             Icons.dns_outlined,
             t('devices'),
-            '${devices.length}',
+            Localizations.localeOf(context).languageCode == 'en'
+                ? '${devices.length} devices · ${keys.length} keys'
+                : '${devices.length} 台设备 · ${keys.length} 把密钥',
             'devices',
-          ),
-          _categoryRow(
-            Icons.vpn_key_outlined,
-            t('keys'),
-            '${keys.length}',
-            'keys',
           ),
           _categoryRow(
             Icons.swap_horiz,
             t('migration'),
             '${t('exportDevices')} · ${t('importDevices')}',
             'migration',
+            last: true,
+          ),
+        ],
+      ),
+      _sectionHeader(t('agents')),
+      GroupCard(
+        margin: EdgeInsets.zero,
+        children: [
+          _categoryRow(
+            Icons.smart_toy_outlined,
+            t('agents'),
+            '$agentCount',
+            'agents',
           ),
           _categoryRow(
             Icons.palette_outlined,
@@ -1025,17 +1144,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'interface',
           ),
           _categoryRow(
-            Icons.smart_toy_outlined,
-            t('agents'),
-            '$agentCount',
-            'agents',
-          ),
-          _categoryRow(
             Icons.tune,
             t('general'),
-            cfg['default_cwd']?.toString() ?? '',
+            (cfg['default_cwd']?.toString().trim().isNotEmpty ?? false)
+                ? cfg['default_cwd'].toString()
+                : '~',
             'general',
+            last: true,
           ),
+        ],
+      ),
+      _sectionHeader(t('about')),
+      GroupCard(
+        margin: EdgeInsets.zero,
+        children: [
           _categoryRow(
             Icons.info_outline,
             t('about'),
@@ -1046,7 +1168,228 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     ];
-  });
+  }, root: true);
+
+  Widget _sectionHeader(String label) => Padding(
+    padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+    child: Text(
+      label,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+
+  Widget _agentCard(Map agent) {
+    final colors = Theme.of(context).colorScheme;
+    final name = (agent['name'] ?? '').toString();
+    final label = (agent['label'] ?? name).toString();
+    final version = (agent['version'] ?? '').toString().trim();
+    final available = agent['available'] == true;
+    final authed = agent['authenticated'] == true;
+    final binary = (agent['binary'] ?? '').toString().trim();
+    final authDetail = S.tr(
+      context,
+      (agent['auth_detail'] ?? agent['error'] ?? '').toString(),
+    );
+    final permDetail = agent['permission_detail'] is String
+        ? tr(agent['permission_detail'] as String).trim()
+        : '';
+
+    final statusKey = !available
+        ? 'unavailable'
+        : authed
+        ? 'available'
+        : 'unauthenticated';
+    final statusColor = !available
+        ? colors.onSurfaceVariant
+        : authed
+        ? RymeshTheme.success
+        : RymeshTheme.warning;
+
+    Widget kvRow(String k, String v, {Color? valueColor}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            k,
+            style: TextStyle(
+              fontSize: 13,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              v,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: valueColor ?? colors.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(RymeshTheme.groupRadius),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        leading: RymeshTheme.agentGlyph(context, name, size: 38),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: statusColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text(
+                t(statusKey),
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: statusColor,
+                ),
+              ),
+            ),
+          ],
+        ),
+        subtitle: version.isEmpty
+            ? null
+            : Text(
+                version,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+        children: [
+          Divider(height: 1, thickness: 0.6, color: colors.outlineVariant),
+          const SizedBox(height: 6),
+          if (binary.isNotEmpty) kvRow('CLI', binary),
+          if (authDetail.isNotEmpty) kvRow(t('authentication'), authDetail),
+          kvRow(
+            t('resumeSessions'),
+            t(agent['supports_resume'] == true ? 'available' : 'unavailable'),
+            valueColor: agent['supports_resume'] == true
+                ? RymeshTheme.success
+                : colors.onSurfaceVariant,
+          ),
+          kvRow(
+            t('webApprovals'),
+            t(
+              agent['supports_permissions'] == true
+                  ? 'available'
+                  : 'unavailable',
+            ),
+            valueColor: agent['supports_permissions'] == true
+                ? RymeshTheme.success
+                : colors.onSurfaceVariant,
+          ),
+          if (permDetail.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: SelectableText(
+                permDetail,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: _checkingUpdateAgent != null
+                      ? null
+                      : () => report(() => checkUpdate(name)),
+                  icon: _checkingUpdateAgent == name
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : _checkedSuccessAgent == name
+                      ? const Icon(
+                          Icons.check_circle_outline,
+                          size: 17,
+                          color: RymeshTheme.success,
+                        )
+                      : const Icon(Icons.system_update_alt, size: 17),
+                  label: Text(
+                    _checkingUpdateAgent == name
+                        ? t('checkingUpdate')
+                        : t('checkUpdate'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 42),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: () => report(() async {
+                    if (!await confirm(t('restartAgent'), t('restartDetail'))) {
+                      return;
+                    }
+                    await api.maintainAgent(
+                      name,
+                      node: widget.state.node,
+                      restart: true,
+                    );
+                    if (mounted) await load();
+                  }),
+                  icon: const Icon(Icons.restart_alt, size: 17),
+                  label: Text(
+                    t('restartAgent'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 42),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _categoryRow(
     IconData icon,
@@ -1065,7 +1408,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
             MaterialPageRoute(
               builder: (_) => ValueListenableBuilder<int>(
                 valueListenable: changes,
-                builder: (_, _, _) => _shell(title, () => _pageChildren(page)),
+                builder: (_, _, _) => _shell(
+                  title,
+                  () => _pageChildren(page),
+                  onRefresh: page == 'agents'
+                      ? () async {
+                          try {
+                            await api.rescanAgents(node: widget.state.node);
+                          } catch (_) {}
+                          await load();
+                        }
+                      : null,
+                ),
               ),
             ),
           ),
@@ -1113,6 +1467,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  List<Widget> _keysSectionWidgets() => [
+    if (keys.isNotEmpty)
+      GroupCard(
+        margin: EdgeInsets.zero,
+        children: [
+          for (var i = 0; i < keys.length; i++) ...[
+            ListTile(
+              leading: const Icon(Icons.vpn_key_outlined, size: 22),
+              title: Text(keys[i]['name'].toString()),
+              subtitle: Text(
+                [
+                  keys[i]['type'],
+                  keys[i]['fingerprint'],
+                ].whereType<String>().join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.chevron_right, size: 20),
+              onTap: () => report(() async {
+                if (await keyDetails(keys[i])) await load();
+              }),
+            ),
+            if (i < keys.length - 1)
+              Divider(
+                height: .5,
+                indent: 56,
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+          ],
+        ],
+      ),
+    if (detected.any((k) => k['imported'] != true)) ...[
+      _sectionHeader(t('importKey')),
+      GroupCard(
+        margin: EdgeInsets.zero,
+        children: [
+          for (final key in detected.where((k) => k['imported'] != true))
+            ListTile(
+              leading: const Icon(Icons.key_outlined, size: 22),
+              title: Text(key['name'].toString()),
+              subtitle: Text(
+                [
+                  key['fingerprint'],
+                  if (key['encrypted'] == true) t('keyPassphrase'),
+                ].whereType<String>().join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: IconButton(
+                tooltip: t('importKey'),
+                icon: const Icon(Icons.download),
+                onPressed: () => report(() async {
+                  if (await importKey(key) != null) await load();
+                }),
+              ),
+            ),
+        ],
+      ),
+    ],
+    OutlinedButton.icon(
+      onPressed: () => report(() async {
+        final n = await ask(t('generateKey'));
+        if (n != null && n.trim().isNotEmpty) {
+          await api.generateSshKey(n.trim());
+          await load();
+        }
+      }),
+      icon: const Icon(Icons.add, size: 20),
+      label: Text(t('generateKey')),
+    ),
+  ];
+
   List<Widget> _pageChildren(String page) {
     return switch (page) {
       'devices' => [
@@ -1122,7 +1548,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListTile(
               title: Text(d['name'].toString()),
               subtitle: Text(
-                '${d['ssh_user'] ?? ''}@${d['ssh_host'] ?? ''} · ${d['fingerprint'] ?? ''}',
+                '${d['ssh_user'] ?? ''}@${d['ssh_host'] ?? ''}${(d['ssh_port'] != null && d['ssh_port'] != 22) ? ':${d['ssh_port']}' : ''}',
               ),
               trailing: PopupMenuButton<String>(
                 onSelected: (v) {
@@ -1166,13 +1592,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
             ],
           ),
+        _sectionHeader(t('keys')),
+        ..._keysSectionWidgets(),
       ],
-      'keys' => [
-        OutlinedButton(
-          onPressed: () => report(manageKeys),
-          child: Text(t('keys')),
-        ),
-      ],
+      'keys' => _keysSectionWidgets(),
       'migration' => [
         OutlinedButton(
           onPressed: () => report(exportFile),
@@ -1242,80 +1665,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ],
-      'agents' => [
-        for (final agent in (settings['agents'] as List? ?? const []))
-          ExpansionTile(
-            title: Text((agent['label'] ?? agent['name']).toString()),
-            subtitle: Text(
-              [
-                agent['version'],
-                t(
-                  agent['available'] != true
-                      ? 'unavailable'
-                      : agent['authenticated'] == true
-                      ? 'available'
-                      : 'unauthenticated',
-                ),
-              ].whereType<String>().join(' · '),
-            ),
-            children: [
-              ListTile(
-                title: Text((agent['binary'] ?? '').toString()),
-                subtitle: Text(
-                  S.tr(
-                    context,
-                    (agent['auth_detail'] ?? agent['error'] ?? '').toString(),
-                  ),
-                ),
-              ),
-              _info(
-                t('resumeSessions'),
-                t(
-                  agent['supports_resume'] == true
-                      ? 'available'
-                      : 'unavailable',
-                ),
-              ),
-              _info(
-                t('webApprovals'),
-                t(
-                  agent['supports_permissions'] == true
-                      ? 'available'
-                      : 'unavailable',
-                ),
-              ),
-              if (agent['permission_detail'] is String &&
-                  (agent['permission_detail'] as String).isNotEmpty)
-                SelectableText(tr(agent['permission_detail'] as String)),
-              ListTile(
-                title: Text(t('checkUpdate')),
-                onTap: () => report(() => checkUpdate(agent['name'] as String)),
-              ),
-              ListTile(
-                title: Text(t('restartAgent')),
-                onTap: () => report(() async {
-                  if (!await confirm(t('restartAgent'), t('restartDetail'))) {
-                    return;
-                  }
-                  await api.maintainAgent(
-                    agent['name'] as String,
-                    node: widget.state.node,
-                    restart: true,
-                  );
-                  if (mounted) await load();
-                }),
-              ),
-            ],
-          ),
-      ],
+      'agents' => () {
+        final list = [...(settings['agents'] as List? ?? const [])]
+          ..sort((a, b) {
+            int rank(dynamic x) {
+              final m = x as Map;
+              if (m['available'] == true && m['authenticated'] == true) {
+                return 0;
+              }
+              if (m['available'] == true) return 1;
+              return 2;
+            }
+            return rank(a).compareTo(rank(b));
+          });
+        return [for (final agent in list) _agentCard(agent as Map)];
+      }(),
       'general' => [
         ListTile(
           title: Text(t('defaultDirectory')),
-          subtitle: Text(cfg['default_cwd']?.toString() ?? ''),
+          subtitle: Text(
+            (cfg['default_cwd']?.toString().trim().isNotEmpty ?? false)
+                ? cfg['default_cwd'].toString()
+                : '~',
+          ),
           onTap: () async {
             final v = await ask(
               t('defaultDirectory'),
-              initial: cfg['default_cwd']?.toString() ?? '',
+              initial:
+                  (cfg['default_cwd']?.toString().trim().isNotEmpty ?? false)
+                  ? cfg['default_cwd'].toString()
+                  : '~',
             );
             if (v != null) {
               await report(() async {

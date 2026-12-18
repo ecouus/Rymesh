@@ -2,14 +2,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:async';
+import 'dart:ui';
 
 import '../../api/models.dart';
 import '../../state/app_state.dart';
 import '../strings.dart';
 import '../theme.dart';
 import '../widgets/home_hero.dart';
+import '../widgets/liquid_glass_nav.dart';
+import '../widgets/motion.dart';
 import 'chat_screen.dart';
 import 'files_screen.dart';
+import 'office_screen.dart';
 import 'terminal_screen.dart';
 import 'settings_screen.dart';
 
@@ -30,6 +34,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool searching = false;
   String query = '';
   int loadVersion = 0;
+  int tabIndex = 0;
+  bool settingsVisited = false;
   List<Json> pendingApprovals = [];
   Timer? approvalTimer;
 
@@ -37,10 +43,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     load();
-    approvalTimer = Timer.periodic(
-      const Duration(seconds: 6),
-      (_) => refreshApprovals(),
-    );
+    approvalTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      refreshApprovals();
+      if (tabIndex == 1 && current != null) refreshBootstrap(current!);
+    });
   }
 
   Future<void> refreshApprovals() async {
@@ -78,12 +84,19 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void selectTab(int index) {
+    final prev = tabIndex;
+    if (prev == index) return;
+    setState(() {
+      tabIndex = index;
+      if (index == 2) settingsVisited = true;
+    });
+    if (prev == 2 && index != 2) refreshDevices();
+    if (index == 1 && current != null) refreshBootstrap(current!);
+  }
+
   Future<void> openSettings() async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(builder: (_) => SettingsScreen(state: widget.state)),
-    );
-    if (mounted) await refreshDevices();
+    selectTab(2);
   }
 
   Future<void> load([String? requested]) async {
@@ -227,9 +240,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final agents = b.agents.where((a) => a.available).toList();
     final sessions = [...b.sessions]
       ..sort((x, y) => y.updatedAt.compareTo(x.updatedAt));
-    final viewport = MediaQuery.of(c);
-    final showHero =
-        viewport.viewInsets.bottom == 0 && viewport.size.height > 560;
     return [
       if (searching)
         Padding(
@@ -244,8 +254,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-      if (showHero && !searching)
-        const SizedBox(height: 220, child: HomeHero()),
       for (final a in agents.where(
         (a) => q.isEmpty || '${a.label} ${a.name}'.toLowerCase().contains(q),
       ))
@@ -265,125 +273,161 @@ class _HomeScreenState extends State<HomeScreen> {
     ];
   }
 
-  @override
-  Widget build(BuildContext c) {
-    final b = bootstrap;
+  Widget _deviceSwitcher(
+    BuildContext c,
+    Bootstrap? b,
+    Node? selected, {
+    bool primary = true,
+  }) => MenuAnchor(
+        onOpen: refreshDevices,
+        menuChildren: [
+          if (nodes.isEmpty)
+            MenuItemButton(child: Text(S.of(c, 'noDevices'))),
+          for (final n in nodes)
+            MenuItemButton(
+              onPressed: () => load(n.id),
+              leadingIcon: Icon(
+                n.id == current ? Icons.check : Icons.circle,
+                size: 14,
+                color: n.online ? Colors.green : Colors.grey,
+              ),
+              child: Text(
+                n.online || n.raw['checking'] == true
+                    ? (n.id == 'local' ? S.of(c, 'thisConsole') : n.name)
+                    : '${n.name} · ${S.of(c, 'offline')}',
+              ),
+            ),
+          MenuItemButton(
+            onPressed: openSettings,
+            child: Text(S.of(c, 'manageDevices')),
+          ),
+          if (current != null && b != null) ...[
+            MenuItemButton(
+              key: const Key('home-terminal-button'),
+              leadingIcon: const Icon(Icons.terminal, size: 18),
+              onPressed: () => Navigator.push(
+                c,
+                MaterialPageRoute<void>(
+                  builder: (_) => TerminalScreen(
+                    api: widget.state.api!,
+                    node: current!,
+                    cwd: (b.config['default_cwd']?.toString().trim().isNotEmpty ?? false)
+                        ? b.config['default_cwd'].toString().trim()
+                        : '~',
+                    sessionId: 'server',
+                  ),
+                ),
+              ),
+              child: Text(S.chat(c, '终端')),
+            ),
+            MenuItemButton(
+              key: const Key('home-files-button'),
+              leadingIcon: const Icon(Icons.folder_open, size: 18),
+              onPressed: () => Navigator.push(
+                c,
+                MaterialPageRoute<void>(
+                  builder: (_) => FilesScreen(
+                    api: widget.state.api!,
+                    node: current!,
+                    initialPath: (b.config['default_cwd']?.toString().trim().isNotEmpty ?? false)
+                        ? b.config['default_cwd'].toString().trim()
+                        : '~',
+                  ),
+                ),
+              ),
+              child: Text(S.chat(c, '浏览文件')),
+            ),
+          ],
+        ],
+        builder: (context, controller, child) {
+          final dark = Theme.of(c).brightness == Brightness.dark;
+          final darkGlass = !primary || dark;
+          return Align(
+            alignment: Alignment.centerLeft,
+            widthFactor: primary ? null : 1.0,
+            heightFactor: 1.0,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(100),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: primary
+                        ? const Key('device-switcher')
+                        : const Key('office-device-switcher'),
+                    borderRadius: BorderRadius.circular(100),
+                    onTap: () => controller.isOpen
+                        ? controller.close()
+                        : controller.open(),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(15, 8, 10, 8),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(100),
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: darkGlass
+                              ? const [Color(0xA8242C38), Color(0x8F181E27)]
+                              : const [Color(0xD8FFFFFF), Color(0xB8ECEFF1)],
+                        ),
+                        border: Border.all(
+                          color: darkGlass
+                              ? Colors.white.withValues(alpha: 0.28)
+                              : Colors.black.withValues(alpha: 0.10),
+                          width: 1.0,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              selected == null || selected.id == 'local'
+                                  ? S.of(c, 'thisConsole')
+                                  : selected.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: darkGlass
+                                    ? Colors.white
+                                    : Theme.of(c).colorScheme.onSurface,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.expand_more,
+                            size: 18,
+                            color: darkGlass
+                                ? Colors.white.withValues(alpha: 0.85)
+                                : Theme.of(c).colorScheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+
+  Widget _chatTab(BuildContext c, Bootstrap? b, Node? selected, bool showHero) {
     final canCreate =
         !loading && failure == null && b != null && b.agents.isNotEmpty;
-    final selected = nodes.where((n) => n.id == current).firstOrNull;
-    final viewport = MediaQuery.of(c);
-    final showHero =
-        viewport.viewInsets.bottom == 0 && viewport.size.height > 560;
+    final isEmpty =
+        failure != null ||
+        b == null ||
+        (b.sessions.isEmpty && !b.agents.any((a) => a.available));
     return Scaffold(
       appBar: AppBar(
         centerTitle: false,
-        leadingWidth: 56,
-        leading: IconButton(
-          key: const Key('home-settings-button'),
-          tooltip: S.of(context, 'settings'),
-          icon: Badge(
-            isLabelVisible: false,
-            child: const Icon(Icons.person_outline, size: 26),
-          ),
-          onPressed: openSettings,
-        ),
-        title: MenuAnchor(
-          onOpen: refreshDevices,
-          menuChildren: [
-            if (nodes.isEmpty)
-              MenuItemButton(child: Text(S.of(c, 'noDevices'))),
-            for (final n in nodes)
-              MenuItemButton(
-                onPressed: () => load(n.id),
-                leadingIcon: Icon(
-                  n.id == current ? Icons.check : Icons.circle,
-                  size: 14,
-                  color: n.online ? Colors.green : Colors.grey,
-                ),
-                child: Text(
-                  n.online || n.raw['checking'] == true
-                      ? (n.id == 'local' ? S.of(c, 'thisConsole') : n.name)
-                      : '${n.name} · ${S.of(c, 'offline')}',
-                ),
-              ),
-            MenuItemButton(
-              onPressed: openSettings,
-              child: Text(S.of(c, 'manageDevices')),
-            ),
-            if (current != null && b != null) ...[
-              MenuItemButton(
-                key: const Key('home-terminal-button'),
-                leadingIcon: const Icon(Icons.terminal, size: 18),
-                onPressed: () => Navigator.push(
-                  c,
-                  MaterialPageRoute<void>(
-                    builder: (_) => TerminalScreen(
-                      api: widget.state.api!,
-                      node: current!,
-                      cwd: b.config['default_cwd']?.toString() ?? '',
-                      sessionId: 'server',
-                    ),
-                  ),
-                ),
-                child: Text(S.chat(c, '终端')),
-              ),
-              MenuItemButton(
-                key: const Key('home-files-button'),
-                leadingIcon: const Icon(Icons.folder_open, size: 18),
-                onPressed: () => Navigator.push(
-                  c,
-                  MaterialPageRoute<void>(
-                    builder: (_) => FilesScreen(
-                      api: widget.state.api!,
-                      node: current!,
-                      initialPath: b.config['default_cwd']?.toString() ?? '',
-                    ),
-                  ),
-                ),
-                child: Text(S.chat(c, '浏览文件')),
-              ),
-            ],
-          ],
-          builder: (context, controller, child) => Align(
-            alignment: Alignment.centerLeft,
-            child: Material(
-              color: Theme.of(c).colorScheme.primary,
-              shape: const StadiumBorder(),
-              child: InkWell(
-                key: const Key('device-switcher'),
-                customBorder: const StadiumBorder(),
-                onTap: () =>
-                    controller.isOpen ? controller.close() : controller.open(),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 9, 10, 9),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          selected == null || selected.id == 'local'
-                              ? S.of(c, 'thisConsole')
-                              : selected.name,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Theme.of(c).colorScheme.onPrimary,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Icon(
-                        Icons.expand_more,
-                        size: 18,
-                        color: Theme.of(c).colorScheme.onPrimary,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        automaticallyImplyLeading: false,
+        titleSpacing: 16,
+        title: _deviceSwitcher(c, b, selected),
         actions: [
           if (pendingApprovals.isNotEmpty)
             IconButton(
@@ -414,10 +458,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
-              icon: Badge(
-                label: Text('${pendingApprovals.length}'),
-                child: const Icon(Icons.notifications_outlined),
-              ),
+              icon: BellWiggleIcon(count: pendingApprovals.length),
             ),
           IconButton(
             key: const Key('home-search-button'),
@@ -431,74 +472,252 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 8),
         ],
       ),
-      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
-      floatingActionButton: Tooltip(
-        message: S.of(c, 'new'),
-        child: OutlinedButton(
-          onPressed: canCreate ? () => create(b) : null,
-          style: OutlinedButton.styleFrom(
-            shape: const CircleBorder(),
-            fixedSize: const Size(56, 56),
-            minimumSize: const Size(56, 56),
-            padding: EdgeInsets.zero,
-            elevation: 3,
-            shadowColor: const Color(0x66111113),
-            backgroundColor: Theme.of(c).colorScheme.primary,
-            foregroundColor: Theme.of(c).colorScheme.onPrimary,
-            disabledBackgroundColor: Theme.of(c).colorScheme.primary
-                .withValues(alpha: .35),
-            side: BorderSide.none,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (showHero && !searching)
+            const Positioned.fill(child: Center(child: HomeHero())),
+          if (isEmpty)
+            Align(
+              alignment: const Alignment(0, 0.45),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    S.of(
+                      c,
+                      loading
+                          ? 'connecting'
+                          : failure != null
+                          ? 'error'
+                          : current == null
+                          ? 'noDevices'
+                          : 'empty',
+                    ),
+                    style: Theme.of(c).textTheme.titleMedium?.copyWith(
+                      color: Theme.of(c).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (failure != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text('$failure', textAlign: TextAlign.center),
+                    ),
+                    TextButton(
+                      onPressed: load,
+                      child: Text(S.of(c, 'retry')),
+                    ),
+                  ],
+                ],
+              ),
+            )
+          else
+            ListView(
+              padding: const EdgeInsets.only(top: 4, bottom: 112),
+              children: _roster(c, b),
+            ),
+          if (canCreate)
+            Positioned(
+              right: 16,
+              bottom: 92,
+              child: Tooltip(
+                message: S.of(c, 'new'),
+                child: OutlinedButton(
+                  onPressed: () => create(b),
+                  style: OutlinedButton.styleFrom(
+                    shape: const CircleBorder(),
+                    fixedSize: const Size(52, 52),
+                    minimumSize: const Size(52, 52),
+                    padding: EdgeInsets.zero,
+                    elevation: 3,
+                    shadowColor: const Color(0x66111113),
+                    backgroundColor: Theme.of(c).colorScheme.primary,
+                    foregroundColor: Theme.of(c).colorScheme.onPrimary,
+                    side: BorderSide.none,
+                  ),
+                  child: const Icon(Icons.add, size: 26),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _officeStatusPill(BuildContext c, {required bool online}) {
+    final isZh = Localizations.localeOf(c).languageCode == 'zh';
+    final label = online
+        ? (isZh ? '已连接' : 'Connected')
+        : S.of(c, 'offline');
+    final dotColor = online
+        ? const Color(0xFF34D399)
+        : const Color(0xFF9CA3AF);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(100),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(100),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xA8242C38), Color(0x8F181E27)],
+            ),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.28),
+              width: 1.0,
+            ),
           ),
-          child: const Icon(Icons.add, size: 28),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                  boxShadow: online
+                      ? [
+                          BoxShadow(
+                            color: dotColor.withValues(alpha: 0.7),
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child:
-                failure != null ||
-                    b == null ||
-                    (b.sessions.isEmpty && !b.agents.any((a) => a.available))
-                ? Column(
-                    children: [
-                      Expanded(
-                        child: showHero
-                            ? const HomeHero()
-                            : const SizedBox.shrink(),
-                      ),
-                      Text(
-                        S.of(
-                          c,
-                          loading
-                              ? 'connecting'
-                              : failure != null
-                              ? 'error'
-                              : current == null
-                              ? 'noDevices'
-                              : 'empty',
-                        ),
-                        style: Theme.of(c).textTheme.titleMedium?.copyWith(
-                          color: Theme.of(c).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (failure != null) ...[
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: Text('$failure', textAlign: TextAlign.center),
-                        ),
-                        TextButton(
-                          onPressed: load,
-                          child: Text(S.of(c, 'retry')),
-                        ),
-                      ],
-                      const SizedBox(height: 96),
-                    ],
-                  )
-                : ListView(
-                    padding: const EdgeInsets.only(bottom: 96),
-                    children: _roster(c, b),
+    );
+  }
+
+  Widget _officeTab(BuildContext c, Bootstrap? b, Node? selected) {
+    final nodeLabel = selected == null || selected.id == 'local'
+        ? S.of(c, 'thisConsole')
+        : selected.name;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        OfficeScreen(
+          active: tabIndex == 1,
+          nodeName: nodeLabel,
+          nodeOnline: selected?.online ?? (b != null),
+          loading: loading,
+          bootstrap: b,
+          pendingApprovals: pendingApprovals,
+          onOpenAgent: (agentName) {
+            if (b != null && current != null) {
+              openDraft(agentName, current!, b);
+            }
+          },
+          onOpenSession: (session) {
+            if (b != null && current != null) {
+              openChat(session, current!, b);
+            }
+          },
+          onOpenApproval: openApproval,
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _deviceSwitcher(c, b, selected, primary: false),
                   ),
+                  const SizedBox(width: 8),
+                  _officeStatusPill(
+                    c,
+                    online: selected?.online ?? (b != null),
+                  ),
+                ],
+              ),
+            ),
           ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final b = bootstrap;
+    final selected = nodes.where((n) => n.id == current).firstOrNull;
+    final viewport = MediaQuery.of(c);
+    final showHero =
+        viewport.viewInsets.bottom == 0 && viewport.size.height > 560;
+    final currentApprovals = pendingApprovals
+        .where((p) => p['_node'] == null)
+        .length;
+
+    return Scaffold(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          IndexedStack(
+            index: tabIndex,
+            children: [
+              _chatTab(c, b, selected, showHero),
+              _officeTab(c, b, selected),
+              if (settingsVisited)
+                SettingsScreen(state: widget.state, embedded: true)
+              else
+                const SizedBox.shrink(),
+            ],
+          ),
+          if (viewport.viewInsets.bottom == 0)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 12,
+              child: SafeArea(
+                top: false,
+                child: LiquidGlassNavBar(
+                  selectedIndex: tabIndex,
+                  onSelect: selectTab,
+                  items: [
+                    LiquidNavItem(
+                      key: const Key('nav-chat'),
+                      icon: Icons.chat_bubble_outline,
+                      activeIcon: Icons.chat_bubble,
+                      label: S.of(c, 'navChat'),
+                    ),
+                    LiquidNavItem(
+                      key: const Key('nav-office'),
+                      icon: Icons.apartment_outlined,
+                      activeIcon: Icons.apartment,
+                      label: S.of(c, 'navOffice'),
+                      badge: currentApprovals,
+                    ),
+                    LiquidNavItem(
+                      key: const Key('home-settings-button'),
+                      icon: Icons.settings_outlined,
+                      activeIcon: Icons.settings,
+                      label: S.of(c, 'navSettings'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

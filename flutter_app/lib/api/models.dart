@@ -164,11 +164,15 @@ class Bootstrap {
     this.csrf,
     this.config, {
     this.profiles = const {},
+    this.tasks = const [],
+    this.permissions = const [],
   });
   final List<Agent> agents;
   final List<Session> sessions;
   final String csrf;
   final Json config, profiles;
+  final List<Task> tasks;
+  final List<Json> permissions;
 
   String defaultProfile(String agent) {
     final modes = (profiles[agent] as List? ?? const []).whereType<Map>();
@@ -178,7 +182,7 @@ class Bootstrap {
     return modes.firstOrNull?['id'] as String? ??
         switch (agent) {
           'claude' => 'manual',
-          'hermes' => 'default',
+          'hermes' || 'agy' || 'pi' || 'dsh' => 'default',
           _ => 'read-only',
         };
   }
@@ -189,6 +193,8 @@ class Bootstrap {
     j['csrf'] ?? '',
     Json.from(j['config'] as Map? ?? const {}),
     profiles: Json.from(j['profiles'] as Map? ?? const {}),
+    tasks: _list(j['tasks'], Task.fromJson),
+    permissions: _list(j['permissions'], (v) => v),
   );
 }
 

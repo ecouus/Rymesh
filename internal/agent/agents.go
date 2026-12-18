@@ -91,16 +91,43 @@ func RunBrief(timeout time.Duration, name string, args ...string) (string, error
 	return strings.TrimSpace(string(out)), err
 }
 
+func (a *AgentSet) lookBinary(name string) (string, error) {
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	// Background services (systemd / launchd) often have a minimal PATH that
+	// omits user-installed CLI directories. Probe common locations read-only.
+	candidates := []string{
+		filepath.Join(a.homeDir, ".local", "bin", name),
+		filepath.Join(a.homeDir, ".npm-global", "bin", name),
+		filepath.Join(a.homeDir, ".volta", "bin", name),
+		filepath.Join(a.homeDir, ".cargo", "bin", name),
+		filepath.Join(a.homeDir, ".hermes", "bin", name),
+		filepath.Join(a.homeDir, ".bun", "bin", name),
+		filepath.Join("/opt/homebrew/bin", name),
+		filepath.Join("/usr/local/bin", name),
+	}
+	if nvm, err := filepath.Glob(filepath.Join(a.homeDir, ".nvm", "versions", "node", "*", "bin", name)); err == nil {
+		candidates = append(candidates, nvm...)
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return c, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
 func (a *AgentSet) detectCodex() AgentInfo {
 	info := AgentInfo{
 		Name:                "codex",
 		Label:               "Codex CLI",
 		SupportsResume:      true,
 		SupportsStream:      true,
-		SupportsPermissions: false,
-		PermissionDetail:    "非交互 exec 模式没有人工审批通道；使用只读/工作区沙箱限制副作用，绝不启用 danger-full-access。",
+		SupportsPermissions: true,
+		PermissionDetail:    "通过 app-server 控制协议在客户端审批命令、文件修改与回答提问，等待状态可跨断线与服务重启保留。",
 	}
-	bin, err := exec.LookPath("codex")
+	bin, err := a.lookBinary("codex")
 	if err != nil {
 		info.Error = "未安装（PATH 中找不到 codex）"
 		return info
@@ -148,9 +175,9 @@ func (a *AgentSet) detectClaude() AgentInfo {
 		SupportsResume:      true,
 		SupportsStream:      true,
 		SupportsPermissions: true,
-		PermissionDetail:    "通过 stdio 控制协议在网页上审批与回答提问，等待状态可跨浏览器断线与服务重启保留。",
+		PermissionDetail:    "通过 stdio 控制协议在客户端审批与回答提问，等待状态可跨断线与服务重启保留。",
 	}
-	bin, err := exec.LookPath("claude")
+	bin, err := a.lookBinary("claude")
 	if err != nil {
 		info.Error = "未安装（PATH 中找不到 claude）"
 		return info
@@ -197,7 +224,14 @@ func (a *AgentSet) detectClaude() AgentInfo {
 }
 
 func (a *AgentSet) detect() []AgentInfo {
-	return []AgentInfo{a.detectCodex(), a.detectClaude(), a.detectHermes()}
+	return []AgentInfo{
+		a.detectCodex(),
+		a.detectClaude(),
+		a.detectHermes(),
+		a.detectAgy(),
+		a.detectPi(),
+		a.detectDsh(),
+	}
 }
 
 // detectHermes finds Hermes Agent (Nous Research), driven through its ACP
@@ -210,9 +244,9 @@ func (a *AgentSet) detectHermes() AgentInfo {
 		SupportsResume:      true,
 		SupportsStream:      true,
 		SupportsPermissions: true,
-		PermissionDetail:    "通过 ACP（hermes acp）在网页上审批文件编辑等操作。",
+		PermissionDetail:    "通过 ACP（hermes acp）在客户端审批文件编辑等操作。",
 	}
-	bin, err := exec.LookPath("hermes")
+	bin, err := a.lookBinary("hermes")
 	if err != nil {
 		info.Error = "未安装（PATH 中找不到 hermes）"
 		return info
@@ -231,6 +265,101 @@ func (a *AgentSet) detectHermes() AgentInfo {
 		info.AuthDetail = fmt.Sprintf("复用 %s 中的现有模型配置", shortenHome(cfg, a.homeDir))
 	} else {
 		info.AuthDetail = "未检测到配置，请先在服务器上运行 hermes setup"
+	}
+	return info
+}
+
+// detectAgy finds Antigravity CLI (`agy`), driven through its ACP server
+// (`agy acp --stdio`). Login state is checked only by whether its local app
+// data directory exists; credentials are never read.
+func (a *AgentSet) detectAgy() AgentInfo {
+	info := AgentInfo{
+		Name:                "agy",
+		Label:               "Antigravity",
+		SupportsResume:      true,
+		SupportsStream:      true,
+		SupportsPermissions: true,
+		PermissionDetail:    "通过 ACP（agy acp）在客户端审批命令与文件编辑等操作。",
+	}
+	bin, err := a.lookBinary("agy")
+	if err != nil {
+		info.Error = "未安装（PATH 中找不到 agy）"
+		return info
+	}
+	info.Binary = bin
+	info.Available = true
+	if out, err := RunBrief(10*time.Second, bin, "--version"); err == nil {
+		info.Version = FirstLine(out)
+	} else {
+		info.Available = false
+		info.Error = "agy --version 失败"
+	}
+	dataDir := filepath.Join(a.homeDir, ".gemini", "antigravity-cli")
+	if st, err := os.Stat(dataDir); err == nil && st.IsDir() {
+		info.Authenticated = true
+		info.AuthDetail = fmt.Sprintf("复用 %s 中的现有登录状态", shortenHome(dataDir, a.homeDir))
+	} else {
+		info.AuthDetail = "未检测到现有登录，请先在服务器上运行 agy login"
+	}
+	return info
+}
+
+// detectPi finds Pi coding agent (`pi`).
+func (a *AgentSet) detectPi() AgentInfo {
+	info := AgentInfo{
+		Name:                "pi",
+		Label:               "Pi",
+		SupportsResume:      true,
+		SupportsStream:      true,
+		SupportsPermissions: true,
+		PermissionDetail:    "通过 ACP（pi acp）在客户端审批命令与文件编辑等操作。",
+	}
+	bin, err := a.lookBinary("pi")
+	if err != nil {
+		info.Error = "未安装（PATH 中找不到 pi）"
+		return info
+	}
+	info.Binary = bin
+	info.Available = true
+	if out, err := RunBrief(10*time.Second, bin, "--version"); err == nil {
+		info.Version = FirstLine(out)
+	} else {
+		info.Available = false
+		info.Error = "pi --version 失败"
+	}
+	info.Authenticated = info.Available
+	if info.Authenticated {
+		info.AuthDetail = "复用本机 pi 现有配置"
+	}
+	return info
+}
+
+// detectDsh finds DeepSeek Harness (`dsh`), driven through `dsh --profile acp`.
+func (a *AgentSet) detectDsh() AgentInfo {
+	info := AgentInfo{
+		Name:                "dsh",
+		Label:               "DeepSeek Harness",
+		SupportsResume:      true,
+		SupportsStream:      true,
+		SupportsPermissions: true,
+		PermissionDetail:    "通过 ACP（dsh --profile acp）在客户端审批命令与文件编辑等操作。",
+	}
+	bin, err := a.lookBinary("dsh")
+	if err != nil {
+		info.Error = "未安装（PATH 中找不到 dsh）"
+		return info
+	}
+	info.Binary = bin
+	info.Available = true
+	if out, err := RunBrief(10*time.Second, bin, "--version"); err == nil {
+		info.Version = FirstLine(out)
+	} else {
+		info.Available = false
+		info.Error = "dsh --version 失败"
+	}
+	info.Authenticated = info.Available
+	if info.Authenticated {
+		info.AuthDetail = "复用本机 dsh 现有配置"
 	}
 	return info
 }

@@ -128,6 +128,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/agents/rescan", s.authed(s.handleAgents))
 	m.HandleFunc("GET /api/agents/{name}/commands", s.authed(s.handleAgentCommands))
 	m.HandleFunc("GET /api/agents/{name}/models", s.authed(s.handleAgentModels))
+	m.HandleFunc("GET /api/agents/{name}/details", s.authed(s.handleAgentDetails))
 
 	m.HandleFunc("GET /api/sessions", s.authed(s.handleListSessions))
 	m.HandleFunc("POST /api/sessions", s.authed(s.handleCreateSession))
@@ -303,7 +304,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"agents":         agents,
 		"sessions":       sessions,
 		"profiles": map[string]any{
-			"codex": agent.CodexProfiles, "claude": agent.ClaudeProfiles, "hermes": agent.HermesProfiles,
+			"codex": agent.CodexProfiles, "claude": agent.ClaudeProfiles,
+			"hermes": agent.HermesProfiles, "agy": agent.AgyProfiles,
+			"pi": agent.PiProfiles, "dsh": agent.DshProfiles,
 		},
 		"tasks":         mergeTasks(active, recent, 80),
 		"permissions":   perms,

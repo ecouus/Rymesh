@@ -33,6 +33,12 @@ func newAgentSession(spec TaskSpec, control string, w *eventWriter, stdin io.Wri
 		return newCodexSession(spec, control, w, stdin, stop, onNativeID, timeout)
 	case "hermes":
 		return newACPSession(spec, control, w, stdin, stop, onNativeID, timeout, "Hermes")
+	case "agy":
+		return newACPSession(spec, control, w, stdin, stop, onNativeID, timeout, "Antigravity")
+	case "pi":
+		return newACPSession(spec, control, w, stdin, stop, onNativeID, timeout, "Pi")
+	case "dsh":
+		return newACPSession(spec, control, w, stdin, stop, onNativeID, timeout, "DeepSeek Harness")
 	}
 	return &claudeSession{spec: spec, control: control, w: w, stdin: stdin, stop: stop,
 		onNativeID: onNativeID, timeout: timeout}

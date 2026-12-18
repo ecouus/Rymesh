@@ -2,7 +2,9 @@ import '../api/models.dart';
 
 class TranscriptTurn {
   TranscriptTurn(this.user, List<ConversationEvent> events) {
-    final lastAssistant = events.lastIndexWhere((e) => e.kind == 'assistant');
+    final lastAssistant = events.lastIndexWhere(
+      (e) => e.kind == 'assistant' || e.kind == 'assistant_delta',
+    );
     for (var i = 0; i < events.length; i++) {
       final event = events[i];
       if (lastAssistant >= 0 && i >= lastAssistant) {
@@ -23,6 +25,7 @@ class TranscriptTurn {
   static List<TranscriptTurn> fromEvents(Iterable<ConversationEvent> events) {
     final visible = <ConversationEvent>[];
     final tools = <(String, Object), int>{};
+    final deltas = <String, int>{};
     final permissions = <Object, int>{};
     final resolutions = <Object, Json>{};
     for (final event in events) {
@@ -30,6 +33,21 @@ class TranscriptTurn {
       switch (event.kind) {
         case 'raw':
           continue;
+        case 'assistant_delta':
+          final idx = deltas[event.taskId];
+          if (idx != null) {
+            visible[idx] = event;
+          } else {
+            deltas[event.taskId] = visible.length;
+            visible.add(event);
+          }
+          continue;
+        case 'assistant':
+          final idx = deltas.remove(event.taskId);
+          if (idx != null) {
+            visible[idx] = event;
+            continue;
+          }
         case 'notice':
           if (payload['text'].toString().startsWith('任务结束：')) continue;
         case 'usage':

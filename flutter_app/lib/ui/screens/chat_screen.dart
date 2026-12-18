@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 
 import '../theme.dart';
 import '../widgets/chrome.dart';
+import '../widgets/motion.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -50,13 +54,18 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final input = TextEditingController();
+  final inputFocus = FocusNode();
   final scroll = ScrollController();
   final events = <ConversationEvent>[];
+  final attachments = <(String name, String path)>[];
+  bool inputFocused = false;
+  bool uploading = false;
   StreamSubscription<ConversationEvent>? sub;
   SessionActivity activity = const SessionActivity();
   List<Json> permissions = [];
   List<Json> slashCommands = [];
   List<Json> modelChoices = [];
+  List<Session> recentDraftSessions = const [];
   Json sessionSettings = {};
   String selectedProfile = '';
   final Map<String, Set<int>> questionChoices = {};
@@ -90,11 +99,47 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     selectedProfile = widget.preferredProfile ?? '';
+    inputFocus.addListener(() {
+      if (mounted && inputFocused != inputFocus.hasFocus) {
+        setState(() => inputFocused = inputFocus.hasFocus);
+      }
+    });
+    input.addListener(() {
+      if (mounted) setState(() {});
+    });
     if (isDraft) {
       loading = false;
+      _loadDraftRecents();
     } else {
       load();
     }
+  }
+
+  Future<void> _loadDraftRecents() async {
+    try {
+      final data = await widget.api.bootstrap(node: widget.node);
+      if (!mounted || !isDraft) return;
+      final list =
+          data.sessions.where((x) => x.agent == session.agent).toList()
+            ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      setState(() {
+        recentDraftSessions = list.take(3).toList();
+      });
+    } catch (_) {
+      // Ignore silently on draft screen if offline or mocked.
+    }
+  }
+
+  void _openDraftRecent(Session picked) {
+    sub?.cancel();
+    setState(() {
+      session = picked;
+      recentDraftSessions = const [];
+      events.clear();
+      loading = true;
+      failure = null;
+    });
+    load();
   }
 
   Future<void> load() async {
@@ -191,9 +236,26 @@ class _ChatScreenState extends State<ChatScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> send() async {
-    final value = input.text.trim();
-    if (value.isEmpty || sending || loading || failure != null) return;
-    setState(() => sending = true);
+    final active = activity.activeTask;
+    if (active != null) return; // Block sending until current reply completes
+    final rawText = input.text.trim();
+    if ((rawText.isEmpty && attachments.isEmpty) ||
+        sending ||
+        loading ||
+        failure != null) {
+      return;
+    }
+    final attachedPaths = [for (final a in attachments) '@${a.$2}'].join(' ');
+    final value = attachedPaths.isEmpty
+        ? rawText
+        : rawText.isEmpty
+        ? attachedPaths
+        : '$attachedPaths\n$rawText';
+    final prevAttachments = [...attachments];
+    setState(() {
+      sending = true;
+      attachments.clear();
+    });
     input.clear();
     try {
       if (isDraft) {
@@ -225,12 +287,90 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) scrollToEnd();
     } catch (error) {
       if (mounted) {
-        if (input.text.isEmpty) input.text = value;
+        if (input.text.isEmpty) input.text = rawText;
+        if (attachments.isEmpty) attachments.addAll(prevAttachments);
         showMessage(S.chat(context, '$error'));
       }
     } finally {
       if (mounted) setState(() => sending = false);
     }
+  }
+
+  Future<void> pickAttachment(FileType type) async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: type,
+      withData: true,
+    );
+    final file = picked?.files.firstOrNull;
+    if (file == null || !mounted) return;
+    final bytes = file.bytes ??
+        (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null || !mounted) return;
+    setState(() => uploading = true);
+    try {
+      final targetDir = cwd.isEmpty ? '~' : cwd;
+      final res = await widget.api.uploadFile(
+        targetDir,
+        file.name,
+        bytes,
+        node: widget.node,
+      );
+      if (!mounted) return;
+      final remotePath =
+          res['path']?.toString() ??
+          (targetDir == '/' ? '/${file.name}' : '$targetDir/${file.name}');
+      setState(() => attachments.add((file.name, remotePath)));
+    } catch (e) {
+      if (mounted) showMessage('$e');
+    } finally {
+      if (mounted) setState(() => uploading = false);
+    }
+  }
+
+  Future<void> showUploadMenu() async {
+    final choice = await showModalBottomSheet<FileType>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.image_outlined),
+                title: Text(S.chat(ctx, '上传图片')),
+                onTap: () => Navigator.pop(ctx, FileType.image),
+              ),
+              ListTile(
+                leading: const Icon(Icons.attach_file),
+                title: Text(S.chat(ctx, '上传文件')),
+                onTap: () => Navigator.pop(ctx, FileType.any),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (choice != null && mounted) await pickAttachment(choice);
+  }
+
+  Future<void> openAgentDetails() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _AgentDetailScreen(
+          api: widget.api,
+          node: widget.node,
+          agentName: session.agent,
+          agentLabel: agent,
+          getModel: () => sessionSettings['model']?.toString() ?? '',
+          getProfile: () => profile,
+          onPickModel: chooseModel,
+          onPickProfile: chooseProfile,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   Future<void> stop(Task task) async {
@@ -268,6 +408,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     sub?.cancel();
+    inputFocus.dispose();
     input.dispose();
     scroll.dispose();
     super.dispose();
@@ -279,7 +420,6 @@ class _ChatScreenState extends State<ChatScreen> {
     final ahead = active?.queueAhead ?? 0;
     final hint = switch (active?.status) {
       'waiting_input' => S.chat(c, 'Agent 正在等待审批，请处理上方请求'),
-      'running' => S.chat(c, '任务运行中 · 新消息将排队执行'),
       'pending' =>
         ahead > 0
             ? S.chat(c, '排队中 · 前面还有 %d 个任务，结束后自动执行', ahead)
@@ -300,58 +440,93 @@ class _ChatScreenState extends State<ChatScreen> {
           backgroundColor: Colors.transparent,
           leading: HeaderBack(fill: surface),
           centerTitle: true,
-          title: Container(
-            constraints: const BoxConstraints(maxWidth: 270),
-            padding: const EdgeInsets.fromLTRB(6, 5, 16, 5),
-            decoration: BoxDecoration(
-              color: surface,
-              borderRadius: BorderRadius.circular(RymeshTheme.composerRadius),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                RymeshTheme.agentGlyph(c, session.agent, size: 28),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          title: Material(
+            color: surface,
+            borderRadius: BorderRadius.circular(RymeshTheme.composerRadius),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const Key('chat-agent-detail-button'),
+              onTap: openAgentDetails,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 210),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 5, 12, 5),
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        title(c),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          height: 18 / 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        statusText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          height: 15 / 12,
-                          color: RymeshTheme.status,
+                      RymeshTheme.agentGlyph(c, session.agent, size: 28),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title(c),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                height: 18 / 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (active != null)
+                              ShimmerText(
+                                statusText,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  height: 15 / 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                baseColor: RymeshTheme.status.withValues(
+                                  alpha: 0.65,
+                                ),
+                                highlightColor: RymeshTheme.status,
+                              )
+                            else
+                              Text(
+                                statusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  height: 15 / 12,
+                                  color: RymeshTheme.status,
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ],
                   ),
                 ),
-              ],
+              ),
             ),
           ),
           actions: [
             HeaderButton(
+              key: const Key('chat-terminal-button'),
+              tooltip: S.chat(c, '终端'),
+              fill: surface,
+              icon: const Icon(Icons.terminal, size: 19),
+              onPressed: openTerminal,
+            ),
+            HeaderButton(
+              key: const Key('chat-files-button'),
+              tooltip: S.chat(c, '浏览文件'),
+              fill: surface,
+              icon: const Icon(Icons.folder_open, size: 19),
+              onPressed: openFiles,
+            ),
+            HeaderButton(
               key: const Key('chat-history-button'),
               tooltip: S.chat(c, '历史对话'),
               fill: surface,
-              icon: const Icon(Icons.forum_outlined),
+              icon: const Icon(Icons.forum_outlined, size: 19),
               onPressed: showHistory,
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
           ],
         ),
         body: Column(
@@ -447,6 +622,30 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ?.copyWith(color: scheme.onSurfaceVariant),
                           ),
                         ),
+                      if (attachments.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (var i = 0; i < attachments.length; i++)
+                                InputChip(
+                                  avatar: const Icon(
+                                    Icons.insert_drive_file_outlined,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    attachments[i].$1,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onDeleted: () =>
+                                      setState(() => attachments.removeAt(i)),
+                                ),
+                            ],
+                          ),
+                        ),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
@@ -458,20 +657,50 @@ class _ChatScreenState extends State<ChatScreen> {
                               color: surface,
                               shape: BoxShape.circle,
                             ),
-                            child: IconButton(
-                              key: const Key('composer-plus'),
-                              tooltip: S.chat(c, '更多'),
-                              onPressed: showOptions,
-                              icon: const Icon(Icons.add, size: 26),
-                            ),
+                            child: uploading
+                                ? const Center(
+                                    child: SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  )
+                                : IconButton(
+                                    key: const Key('composer-plus'),
+                                    tooltip: S.chat(c, '上传'),
+                                    onPressed: showUploadMenu,
+                                    icon: const Icon(Icons.add, size: 26),
+                                  ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Container(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOut,
                               padding: const EdgeInsets.fromLTRB(18, 2, 6, 2),
                               decoration: BoxDecoration(
                                 color: surface,
                                 borderRadius: BorderRadius.circular(28),
+                                border: Border.all(
+                                  color: inputFocused
+                                      ? const Color(0xFF3B82F6).withValues(
+                                          alpha: 0.65,
+                                        )
+                                      : scheme.outline.withValues(alpha: 0.35),
+                                  width: inputFocused ? 1.4 : 0.7,
+                                ),
+                                boxShadow: inputFocused
+                                    ? [
+                                        BoxShadow(
+                                          color: const Color(0xFF3B82F6)
+                                              .withValues(alpha: 0.16),
+                                          blurRadius: 14,
+                                          spreadRadius: 1,
+                                        ),
+                                      ]
+                                    : null,
                               ),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -480,11 +709,14 @@ class _ChatScreenState extends State<ChatScreen> {
                                     child: TextField(
                                       key: const Key('composer-field'),
                                       controller: input,
+                                      focusNode: inputFocus,
                                       minLines: 1,
                                       maxLines: 6,
                                       onSubmitted: (_) => send(),
                                       decoration: InputDecoration(
-                                        hintText: S.of(c, 'message'),
+                                        hintText: active != null
+                                            ? S.chat(c, '等待当前回复完成…')
+                                            : S.of(c, 'message'),
                                         filled: false,
                                         border: InputBorder.none,
                                         enabledBorder: InputBorder.none,
@@ -497,21 +729,59 @@ class _ChatScreenState extends State<ChatScreen> {
                                       ),
                                     ),
                                   ),
-                                  if (active != null)
-                                    IconButton(
-                                      onPressed: stopping
-                                          ? null
-                                          : () => stop(active),
-                                      tooltip: S.chat(c, '停止'),
-                                      icon: const Icon(Icons.stop_rounded),
-                                    ),
-                                  IconButton.filled(
-                                    key: const Key('send-button'),
-                                    onPressed:
-                                        sending || loading || failure != null
-                                        ? null
-                                        : send,
-                                    icon: const Icon(Icons.arrow_upward),
+                                  AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 200),
+                                    transitionBuilder: (child, anim) =>
+                                        ScaleTransition(
+                                          scale: CurvedAnimation(
+                                            parent: anim,
+                                            curve: Curves.easeOutBack,
+                                          ),
+                                          child: FadeTransition(
+                                            opacity: anim,
+                                            child: child,
+                                          ),
+                                        ),
+                                    child: active != null
+                                        ? IconButton.filled(
+                                            key: const Key('stop-button'),
+                                            onPressed: stopping
+                                                ? null
+                                                : () => stop(active),
+                                            tooltip: S.chat(c, '停止'),
+                                            style: IconButton.styleFrom(
+                                              backgroundColor:
+                                                  const Color(0xFFD64545),
+                                              foregroundColor: Colors.white,
+                                            ),
+                                            icon: const Icon(
+                                              Icons.stop_rounded,
+                                            ),
+                                          )
+                                        : IconButton.filled(
+                                            key: const Key('send-button'),
+                                            onPressed:
+                                                sending ||
+                                                    loading ||
+                                                    failure != null
+                                                ? null
+                                                : send,
+                                            style: IconButton.styleFrom(
+                                              backgroundColor:
+                                                  (input.text.trim().isEmpty &&
+                                                          attachments.isEmpty)
+                                                      ? scheme.surfaceContainerHigh
+                                                      : const Color(0xFF2563EB),
+                                              foregroundColor:
+                                                  (input.text.trim().isEmpty &&
+                                                          attachments.isEmpty)
+                                                      ? scheme.onSurfaceVariant
+                                                      : Colors.white,
+                                            ),
+                                            icon: const Icon(
+                                              Icons.arrow_upward,
+                                            ),
+                                          ),
                                   ),
                                 ],
                               ),
@@ -550,27 +820,14 @@ class _ChatScreenState extends State<ChatScreen> {
   );
 
   Future<void> editCwd() async {
-    final field = TextEditingController(text: draftCwd);
-    final value = await showDialog<String>(
+    final value = await showModalBottomSheet<String>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: Text(S.of(c, 'working')),
-        content: TextField(
-          key: const Key('draft-cwd-field'),
-          controller: field,
-          autofocus: true,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: Text(S.of(c, 'cancel')),
-          ),
-          FilledButton(
-            key: const Key('draft-cwd-save'),
-            onPressed: () => Navigator.pop(c, field.text.trim()),
-            child: Text(S.chat(c, '确定')),
-          ),
-        ],
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _DirectoryPickerSheet(
+        api: widget.api,
+        node: widget.node,
+        initialPath: draftCwd,
       ),
     );
     if (value != null && value.isNotEmpty && mounted) {
@@ -611,27 +868,138 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _emptyDraft(BuildContext c) {
     final scheme = Theme.of(c).colorScheme;
     final parts = cwd.split('/').where((part) => part.isNotEmpty);
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          RymeshTheme.agentGlyph(c, session.agent, size: 72),
-          const SizedBox(height: 14),
-          Text(agent, style: Theme.of(c).textTheme.titleLarge),
-          const SizedBox(height: 4),
-          Text(
-            S.chat(c, '开始新对话'),
-            style: TextStyle(color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 16),
-          Pill(
-            key: const Key('draft-cwd-chip'),
-            onTap: editCwd,
-            leading: const Icon(Icons.folder_outlined, size: 16),
-            child: Text(parts.isEmpty ? cwd : parts.last),
-          ),
-        ],
-      ),
+    final isEn = Localizations.localeOf(c).languageCode == 'en';
+    final bubble = RymeshTheme.chatBubble(c);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showRecents =
+            recentDraftSessions.isNotEmpty && constraints.maxHeight >= 260;
+        return Column(
+          children: [
+            Expanded(
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      RymeshTheme.agentGlyph(c, session.agent, size: 72),
+                      const SizedBox(height: 14),
+                      Text(agent, style: Theme.of(c).textTheme.titleLarge),
+                      const SizedBox(height: 4),
+                      Text(
+                        S.chat(c, '开始新对话'),
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 16),
+                      Pill(
+                        key: const Key('draft-cwd-chip'),
+                        onTap: editCwd,
+                        leading: const Icon(Icons.folder_outlined, size: 16),
+                        child: Text(parts.isEmpty ? cwd : parts.last),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (showRecents)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6, bottom: 6),
+                      child: Text(
+                        isEn ? 'Recent chats' : '最近对话',
+                        style: Theme.of(c).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Material(
+                      color: bubble.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(16),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0;
+                              i < recentDraftSessions.length;
+                              i++) ...[
+                            InkWell(
+                              key: ValueKey(
+                                'draft-recent-${recentDraftSessions[i].id}',
+                              ),
+                              onTap: () =>
+                                  _openDraftRecent(recentDraftSessions[i]),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.chat_bubble_outline_rounded,
+                                      size: 16,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        recentDraftSessions[i].title.isEmpty
+                                            ? S.of(c, 'new')
+                                            : recentDraftSessions[i].title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(c).textTheme.bodyMedium
+                                            ?.copyWith(fontSize: 13.5),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      relativeTime(
+                                        c,
+                                        recentDraftSessions[i].updatedAt,
+                                      ),
+                                      style: Theme.of(c).textTheme.bodySmall
+                                          ?.copyWith(
+                                            fontSize: 11.5,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Icon(
+                                      Icons.chevron_right_rounded,
+                                      size: 16,
+                                      color: scheme.onSurfaceVariant
+                                          .withValues(alpha: 0.7),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (i < recentDraftSessions.length - 1)
+                              Divider(
+                                height: 0.5,
+                                indent: 40,
+                                color: scheme.outlineVariant
+                                    .withValues(alpha: 0.5),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -842,8 +1210,10 @@ class _ChatScreenState extends State<ChatScreen> {
         : kind == 'plan'
         ? S.chat(c, '计划待批准')
         : S.chat(c, '需要批准：%s', _toolTitle(p['tool_name']?.toString()));
-    return Card(
+    return BorderBeamCard(
       key: ValueKey('permission-card-$id'),
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      color: RymeshTheme.warning,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -1362,7 +1732,9 @@ Future<Route<void>> draftRoute({
     builder: (_) => ChatScreen.draft(
       api: api,
       agent: agent,
-      cwd: data.config['default_cwd']?.toString() ?? '',
+      cwd: (data.config['default_cwd']?.toString().trim().isNotEmpty ?? false)
+          ? data.config['default_cwd'].toString().trim()
+          : '~',
       node: node,
       profile: data.defaultProfile(agent),
       agentLabel: data.agents
@@ -1471,6 +1843,562 @@ class _HistorySheetState extends State<_HistorySheet> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DirectoryPickerSheet extends StatefulWidget {
+  const _DirectoryPickerSheet({
+    required this.api,
+    required this.node,
+    required this.initialPath,
+  });
+
+  final RymeshApi api;
+  final String node;
+  final String initialPath;
+
+  @override
+  State<_DirectoryPickerSheet> createState() => _DirectoryPickerSheetState();
+}
+
+class _DirectoryPickerSheetState extends State<_DirectoryPickerSheet> {
+  late final TextEditingController _field;
+  String _currentPath = '';
+  String _parent = '';
+  List<Json> _dirs = const [];
+  bool _loading = false;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentPath = widget.initialPath;
+    _field = TextEditingController(text: widget.initialPath);
+    _browse(widget.initialPath);
+  }
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  static String _join(String dir, String name) =>
+      dir == '/' ? '/$name' : '$dir/$name';
+
+  Future<void> _browse(String target) async {
+    final trimmed = target.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = await widget.api.files(trimmed, node: widget.node);
+      if (!mounted) return;
+      final resolved = (data['path'] as String?) ?? trimmed;
+      final rawEntries = (data['entries'] as List? ?? const []).cast<Json>();
+      final dirs = rawEntries
+          .where((e) => e['type'] == 'dir' && !(e['name']?.toString().startsWith('.') ?? false))
+          .toList()
+        ..sort(
+          (a, b) => (a['name']?.toString() ?? '').toLowerCase().compareTo(
+            (b['name']?.toString() ?? '').toLowerCase(),
+          ),
+        );
+      setState(() {
+        _currentPath = resolved;
+        _parent = (data['parent'] as String?) ?? '';
+        _dirs = dirs;
+        _loading = false;
+        _field.text = resolved;
+        _field.selection = TextSelection.collapsed(offset: resolved.length);
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e;
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.72,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      S.of(context, 'working'),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: S.of(context, 'cancel'),
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                  FilledButton.icon(
+                    key: const Key('draft-cwd-save'),
+                    onPressed: () => Navigator.pop(context, _field.text.trim()),
+                    icon: const Icon(Icons.check, size: 18),
+                    label: Text(S.chat(context, '确定')),
+                    style: FilledButton.styleFrom(
+                      shape: const StadiumBorder(),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: TextField(
+                key: const Key('draft-cwd-field'),
+                controller: _field,
+                textInputAction: TextInputAction.go,
+                onSubmitted: _browse,
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  prefixIcon: const Icon(Icons.folder_outlined, size: 20),
+                  suffixIcon: IconButton(
+                    tooltip: S.chat(context, '前往'),
+                    icon: const Icon(Icons.arrow_forward, size: 18),
+                    onPressed: () => _browse(_field.text),
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+            Divider(height: 1, color: colors.outlineVariant),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          S.chat(context, '无法浏览目录，可在上方直接输入路径后点击确定'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: colors.onSurfaceVariant),
+                        ),
+                      ),
+                    )
+                  : ListView(
+                      children: [
+                        if (_parent.isNotEmpty)
+                          ListTile(
+                            leading: Icon(
+                              Icons.arrow_upward,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            title: Text(S.chat(context, '上一级')),
+                            subtitle: Text(
+                              _parent,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => _browse(_parent),
+                          ),
+                        if (_dirs.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.all(28),
+                            child: Center(
+                              child: Text(
+                                S.chat(context, '空文件夹'),
+                                style: TextStyle(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        for (final dir in _dirs)
+                          ListTile(
+                            leading: const Icon(
+                              Icons.folder_rounded,
+                              color: Color(0xFFE09F3E),
+                            ),
+                            title: Text(dir['name']?.toString() ?? ''),
+                            trailing: Icon(
+                              Icons.chevron_right,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            onTap: () => _browse(
+                              _join(_currentPath, dir['name']?.toString() ?? ''),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AgentDetailScreen extends StatefulWidget {
+  const _AgentDetailScreen({
+    required this.api,
+    required this.node,
+    required this.agentName,
+    required this.agentLabel,
+    required this.getModel,
+    required this.getProfile,
+    required this.onPickModel,
+    required this.onPickProfile,
+  });
+
+  final RymeshApi api;
+  final String node;
+  final String agentName;
+  final String agentLabel;
+  final String Function() getModel;
+  final String Function() getProfile;
+  final Future<void> Function() onPickModel;
+  final Future<void> Function() onPickProfile;
+
+  @override
+  State<_AgentDetailScreen> createState() => _AgentDetailScreenState();
+}
+
+class _AgentDetailScreenState extends State<_AgentDetailScreen> {
+  Json? _details;
+  bool _loading = true;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = await widget.api.agentDetails(
+        widget.agentName,
+        node: widget.node,
+      );
+      if (!mounted) return;
+      setState(() {
+        _details = data;
+        _loading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e;
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final currentModel = widget.getModel();
+    final cliDefaultModel = _details?['default_model']?.toString() ?? '';
+    final shownModel = currentModel.isNotEmpty
+        ? currentModel
+        : (cliDefaultModel.isNotEmpty
+            ? cliDefaultModel
+            : S.chat(context, '默认'));
+    final shownProfile = widget.getProfile();
+    final mcps = (_details?['mcp'] as List? ?? const []).cast<Map>();
+    final skills = (_details?['skills'] as List? ?? const []).cast<Map>();
+
+    Widget sectionTitle(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 6),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: colors.onSurfaceVariant,
+        ),
+      ),
+    );
+
+    return Scaffold(
+      backgroundColor: colors.surfaceContainerLowest,
+      appBar: AppBar(
+        backgroundColor: colors.surfaceContainerLowest,
+        leading: const HeaderBack(),
+        title: Text(widget.agentLabel),
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+          children: [
+            // Agent Header Card
+            GroupCard(
+              margin: EdgeInsets.zero,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      RymeshTheme.agentGlyph(
+                        context,
+                        widget.agentName,
+                        size: 48,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.agentLabel,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                            if ((_details?['version']?.toString() ?? '')
+                                .isNotEmpty)
+                              Text(
+                                _details!['version'].toString(),
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(color: colors.onSurfaceVariant),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+
+            // Model & Mode controls
+            sectionTitle(S.chat(context, '对话配置')),
+            GroupCard(
+              margin: EdgeInsets.zero,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.auto_awesome_outlined, size: 22),
+                  title: Text(S.chat(context, '默认模型')),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: Text(
+                          shownModel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.onSurfaceVariant,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 20,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  onTap: () async {
+                    await widget.onPickModel();
+                    if (mounted) setState(() {});
+                  },
+                ),
+                Divider(
+                  height: 0.5,
+                  indent: 56,
+                  color: colors.outlineVariant,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.shield_outlined, size: 22),
+                  title: Text(S.chat(context, '默认模式')),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        S.chat(context, shownProfile),
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 20,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  onTap: () async {
+                    await widget.onPickProfile();
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ],
+            ),
+
+            // MCP Servers
+            sectionTitle('MCP (${mcps.length})'),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_error != null)
+              GroupCard(
+                margin: EdgeInsets.zero,
+                children: [
+                  Builder(
+                    builder: (ctx) {
+                      final errStr = '$_error';
+                      final isOldNode = errStr.contains('404') ||
+                          errStr.toLowerCase().contains('not found');
+                      final isEn =
+                          Localizations.localeOf(ctx).languageCode == 'en';
+                      return ListTile(
+                        leading: Icon(
+                          Icons.info_outline,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        title: Text(
+                          isOldNode
+                              ? (isEn ? 'Node version outdated' : '服务器节点版本较旧')
+                              : S.of(ctx, 'error'),
+                        ),
+                        subtitle: Text(
+                          isOldNode
+                              ? (isEn
+                                  ? 'Upgrade this node in Settings → Devices to view MCP and Skills.'
+                                  : '请先在「设置 → 设备」中升级该服务器节点，升级后即可查看 MCP 与 Skills。')
+                              : errStr,
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              )
+            else if (mcps.isEmpty)
+              GroupCard(
+                margin: EdgeInsets.zero,
+                children: [
+                  ListTile(
+                    title: Text(
+                      S.chat(context, '未检测到 MCP 服务'),
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              )
+            else
+              GroupCard(
+                margin: EdgeInsets.zero,
+                children: [
+                  for (var i = 0; i < mcps.length; i++) ...[
+                    ListTile(
+                      leading: const Icon(Icons.extension_outlined, size: 20),
+                      title: Text(mcps[i]['name']?.toString() ?? ''),
+                      subtitle: (mcps[i]['detail']?.toString() ?? '').isEmpty
+                          ? null
+                          : Text(
+                              mcps[i]['detail'].toString(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                    ),
+                    if (i < mcps.length - 1)
+                      Divider(
+                        height: 0.5,
+                        indent: 56,
+                        color: colors.outlineVariant,
+                      ),
+                  ],
+                ],
+              ),
+
+            // Skills
+            sectionTitle('Skills (${skills.length})'),
+            if (!_loading && _error == null)
+              skills.isEmpty
+                  ? GroupCard(
+                      margin: EdgeInsets.zero,
+                      children: [
+                        ListTile(
+                          title: Text(
+                            S.chat(context, '未检测到已安装的 Skill'),
+                            style: TextStyle(color: colors.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                    )
+                  : GroupCard(
+                      margin: EdgeInsets.zero,
+                      children: [
+                        for (var i = 0; i < skills.length; i++) ...[
+                          ListTile(
+                            leading: const Icon(
+                              Icons.bolt_outlined,
+                              size: 20,
+                            ),
+                            title: Text(skills[i]['name']?.toString() ?? ''),
+                            subtitle:
+                                (skills[i]['description']?.toString() ?? '')
+                                    .isEmpty
+                                ? null
+                                : Text(
+                                    skills[i]['description'].toString(),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                            trailing: (skills[i]['source']?.toString() ?? '')
+                                    .isEmpty
+                                ? null
+                                : Text(
+                                    skills[i]['source'].toString(),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                          ),
+                          if (i < skills.length - 1)
+                            Divider(
+                              height: 0.5,
+                              indent: 56,
+                              color: colors.outlineVariant,
+                            ),
+                        ],
+                      ],
+                    ),
+          ],
         ),
       ),
     );

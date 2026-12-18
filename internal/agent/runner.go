@@ -329,7 +329,7 @@ func RunTaskMain(taskDir string) int {
 	go func() {
 		defer wg.Done()
 		for line := range readLines(stderr, 1<<20) {
-			if spec.Agent == "hermes" && !acpStderrWorthy(string(line)) {
+			if (spec.Agent == "hermes" || spec.Agent == "agy" || spec.Agent == "pi" || spec.Agent == "dsh") && !acpStderrWorthy(string(line)) {
 				continue
 			}
 			w.stderr(string(line))
@@ -515,6 +515,19 @@ func buildAgentCommand(spec TaskSpec, controlDir string) (*exec.Cmd, error) {
 			return exec.Command(agent.Binary, "-p", spec.NativeProfile, "acp"), nil
 		}
 		return exec.Command(agent.Binary, "acp"), nil
+	case "agy":
+		args := []string{"acp", "--stdio"}
+		switch profile {
+		case "sandbox":
+			args = append(args, "--sandbox")
+		case "bypassPermissions":
+			args = append(args, "--dangerously-skip-permissions")
+		}
+		return exec.Command(agent.Binary, args...), nil
+	case "pi":
+		return exec.Command(agent.Binary, "acp"), nil
+	case "dsh":
+		return exec.Command(agent.Binary, "--profile", "acp"), nil
 	}
 	return nil, fmt.Errorf("unsupported agent %q", spec.Agent)
 }

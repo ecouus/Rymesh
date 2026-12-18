@@ -53,6 +53,11 @@ const ClaudeCommandsMeta = "slash_commands.claude"
 // (available_commands_update), as [{name, description}].
 const HermesCommandsMeta = "slash_commands.hermes"
 
+// AgyCommandsMeta keeps the commands Antigravity last announced over ACP.
+const AgyCommandsMeta = "slash_commands.agy"
+const PiCommandsMeta = "slash_commands.pi"
+const DshCommandsMeta = "slash_commands.dsh"
+
 // claudeSettingFrom recognises a /model or /effort the CLI confirmed. Only a
 // confirmation is saved, so a name the CLI rejects never sticks.
 func claudeSettingFrom(prompt, result string) (map[string]any, bool) {

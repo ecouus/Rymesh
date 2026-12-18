@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
+import 'package:markdown/markdown.dart' as markdown;
 
 import '../theme.dart';
 import '../widgets/chrome.dart';
@@ -27,6 +30,7 @@ class ChatScreen extends StatefulWidget {
     required this.profile,
     this.preferredProfile,
     this.agentLabel,
+    this.initialPermissionId,
   });
 
   /// A new, empty conversation for [agent]. Nothing is created on the server
@@ -40,19 +44,29 @@ class ChatScreen extends StatefulWidget {
     required this.profile,
     this.preferredProfile,
     this.agentLabel,
-  }) : session = Session('', agent, cwd, '', '', '', '', const {});
+  }) : session = Session('', agent, cwd, '', '', '', '', const {}),
+       initialPermissionId = null;
 
   final RymeshApi api;
   final Session session;
   final String node, profile;
   final String? preferredProfile;
   final String? agentLabel;
+  final String? initialPermissionId;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
+  static const _speech = MethodChannel('dev.rymesh.app/speech');
+  static const _voice = MethodChannel('dev.rymesh.app/voice');
+  String? _speechRequest;
+  int? _speakingSeq;
+  bool voiceListening = false;
+  String _voicePrefix = '';
+  bool _keyboardWasVisible = false;
+  double _lastKeyboardInset = 0;
   final input = TextEditingController();
   final inputFocus = FocusNode();
   final scroll = ScrollController();
@@ -64,6 +78,7 @@ class _ChatScreenState extends State<ChatScreen> {
   SessionActivity activity = const SessionActivity();
   List<Json> permissions = [];
   List<Json> slashCommands = [];
+  bool _commandsLoaded = false;
   List<Json> modelChoices = [];
   List<Session> recentDraftSessions = const [];
   Json sessionSettings = {};
@@ -98,6 +113,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     selectedProfile = widget.preferredProfile ?? '';
     inputFocus.addListener(() {
       if (mounted && inputFocused != inputFocus.hasFocus) {
@@ -105,8 +121,14 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
     input.addListener(() {
-      if (mounted) setState(() {});
+      if (mounted) {
+        if (input.text.startsWith('/') && !_commandsLoaded) {
+          unawaited(_ensureSlashCommands());
+        }
+        setState(() {});
+      }
     });
+    _voice.setMethodCallHandler(_handleVoiceEvent);
     if (isDraft) {
       loading = false;
       _loadDraftRecents();
@@ -245,6 +267,9 @@ class _ChatScreenState extends State<ChatScreen> {
         failure != null) {
       return;
     }
+    if (attachments.isEmpty && await _handleClientSlashCommand(rawText)) {
+      return;
+    }
     final attachedPaths = [for (final a in attachments) '@${a.$2}'].join(' ');
     final value = attachedPaths.isEmpty
         ? rawText
@@ -278,12 +303,7 @@ class _ChatScreenState extends State<ChatScreen> {
         });
         await load();
       }
-      await widget.api.send(
-        session.id,
-        value,
-        profile: profile,
-        node: widget.node,
-      );
+      await _enqueueMessage(value);
       if (mounted) scrollToEnd();
     } catch (error) {
       if (mounted) {
@@ -293,6 +313,119 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } finally {
       if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<Task> _enqueueMessage(String text) =>
+      widget.api.send(session.id, text, profile: profile, node: widget.node);
+
+  bool get _canRegenerate =>
+      !isDraft &&
+      session.readOnly.isEmpty &&
+      !sending &&
+      !loading &&
+      failure == null &&
+      activity.activeTask == null;
+
+  Future<void> _regenerate(ConversationEvent prompt) async {
+    if (!_canRegenerate) return;
+    setState(() => sending = true);
+    try {
+      final displayed = prompt.payload['text'];
+      final text = displayed is Map && displayed['__clipped'] == true
+          ? await loadField(prompt.seq, 'text')
+          : displayed;
+      if (!mounted || activity.activeTask != null) return;
+      if (text is! String || text.trim().isEmpty) {
+        showMessage(S.chat(context, '找不到原消息'));
+        return;
+      }
+      final snapshot = activity;
+      final task = await _enqueueMessage(text);
+      if (!mounted) return;
+      // A task frame may have arrived before the POST response.
+      if (identical(activity, snapshot) && task.id.isNotEmpty) {
+        setState(
+          () => activity = SessionActivity(
+            tasks: [task],
+            permissions: activity.permissions,
+          ),
+        );
+      }
+      scrollToEnd();
+    } catch (error) {
+      if (mounted) showMessage(S.chat(context, '$error'));
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _readAloud(int seq, String text) async {
+    if (_speakingSeq == seq) {
+      await _stopSpeech();
+      return;
+    }
+    final document = markdown.Document(
+      extensionSet: markdown.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    );
+    final spoken = document
+        .parseLines(const LineSplitter().convert(text))
+        .map((node) => _speechText(node).trim())
+        .where((block) => block.isNotEmpty)
+        .join('\n\n');
+    if (spoken.isEmpty) return;
+    final request = '${DateTime.now().microsecondsSinceEpoch}-$seq';
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    setState(() {
+      _speechRequest = request;
+      _speakingSeq = seq;
+    });
+    try {
+      await _speech.invokeMethod<void>('speak', {
+        'id': request,
+        'text': spoken,
+        'locale': locale,
+      });
+    } on PlatformException {
+      if (mounted && _speechRequest == request) {
+        showMessage(S.chat(context, '无法朗读，请检查系统语音设置'));
+      }
+    } on MissingPluginException {
+      if (mounted && _speechRequest == request) {
+        showMessage(S.chat(context, '无法朗读，请检查系统语音设置'));
+      }
+    } finally {
+      if (mounted && _speechRequest == request) {
+        setState(() {
+          _speechRequest = null;
+          _speakingSeq = null;
+        });
+      }
+    }
+  }
+
+  String _speechText(markdown.Node node) {
+    if (node is! markdown.Element) return node.textContent;
+    final text = node.children?.map(_speechText).join() ?? '';
+    return switch (node.tag) {
+      'img' => node.attributes['alt'] ?? '',
+      'br' || 'hr' => '\n',
+      'td' || 'th' => '$text, ',
+      'li' || 'p' || 'tr' => '$text\n',
+      _ => text,
+    };
+  }
+
+  Future<void> _stopSpeech() async {
+    final request = _speechRequest;
+    if (request == null) return;
+    try {
+      await _speech.invokeMethod<void>('stop', {'id': request});
+    } on PlatformException {
+      if (mounted) showMessage(S.chat(context, '无法停止朗读'));
+    } on MissingPluginException {
+      // This platform has no speech engine to stop.
     }
   }
 
@@ -405,8 +538,118 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _handleVoiceEvent(MethodCall call) async {
+    if (!mounted) return;
+    switch (call.method) {
+      case 'onPartial':
+        final partial = call.arguments?.toString() ?? '';
+        if (partial.isNotEmpty) {
+          final merged = _joinVoice(_voicePrefix, partial);
+          input.value = TextEditingValue(
+            text: merged,
+            selection: TextSelection.collapsed(offset: merged.length),
+          );
+        }
+      case 'onFinal':
+        final text = call.arguments?.toString() ?? '';
+        if (text.isNotEmpty) {
+          final merged = _joinVoice(_voicePrefix, text);
+          _voicePrefix = merged;
+          input.value = TextEditingValue(
+            text: merged,
+            selection: TextSelection.collapsed(offset: merged.length),
+          );
+        }
+      case 'onDone':
+        if (voiceListening) setState(() => voiceListening = false);
+      case 'onError':
+        final code = call.arguments?.toString() ?? '';
+        if (voiceListening) setState(() => voiceListening = false);
+        final isEn = Localizations.localeOf(context).languageCode == 'en';
+        final msg = switch (code) {
+          'permission_denied' =>
+            isEn ? 'Microphone permission denied' : '麦克风权限未开启',
+          'speech_unavailable' =>
+            isEn ? 'Voice input unavailable on this device' : '当前设备暂不支持系统语音识别',
+          'network_error' =>
+            isEn ? 'Voice recognition network error' : '语音识别网络异常',
+          _ => isEn ? 'Voice input failed' : '语音识别失败，请重试',
+        };
+        showMessage(msg);
+    }
+  }
+
+  static String _joinVoice(String prefix, String addition) {
+    final p = prefix.trimRight();
+    final a = addition.trim();
+    if (p.isEmpty) return a;
+    if (a.isEmpty) return p;
+    final needsSpace =
+        RegExp(r'[A-Za-z0-9]$').hasMatch(p) &&
+        RegExp(r'^[A-Za-z0-9]').hasMatch(a);
+    return needsSpace ? '$p $a' : '$p$a';
+  }
+
+  Future<void> toggleVoiceInput() async {
+    if (voiceListening) {
+      setState(() => voiceListening = false);
+      try {
+        await _voice.invokeMethod<void>('stop');
+      } catch (_) {}
+      return;
+    }
+    _voicePrefix = input.text;
+    inputFocus.requestFocus();
+    setState(() => voiceListening = true);
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    try {
+      await _voice.invokeMethod<void>('start', {
+        'locale': isEn ? 'en-US' : 'zh-CN',
+      });
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() => voiceListening = false);
+        showMessage(isEn ? 'Voice input unavailable' : '当前平台暂不支持语音输入');
+      }
+    } on PlatformException catch (e) {
+      if (mounted) {
+        setState(() => voiceListening = false);
+        showMessage(
+          e.code == 'permission_denied'
+              ? (isEn ? 'Microphone permission denied' : '麦克风权限未开启')
+              : (isEn ? 'Voice input unavailable' : '当前设备暂不支持系统语音识别'),
+        );
+      }
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+    if (view == null) return;
+    final bottom = view.viewInsets.bottom / view.devicePixelRatio;
+    if (bottom > 40 && bottom >= _lastKeyboardInset) {
+      _keyboardWasVisible = true;
+    } else if (_keyboardWasVisible &&
+        (bottom == 0 || bottom < _lastKeyboardInset - 6)) {
+      _keyboardWasVisible = false;
+      if (inputFocus.hasFocus) {
+        inputFocus.unfocus();
+      }
+    }
+    if (bottom == 0) _keyboardWasVisible = false;
+    _lastKeyboardInset = bottom;
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_stopSpeech());
+    if (voiceListening) {
+      unawaited(_voice.invokeMethod<void>('cancel').catchError((_) {}));
+    }
+    _voice.setMethodCallHandler(null);
     sub?.cancel();
     inputFocus.dispose();
     input.dispose();
@@ -419,14 +662,22 @@ class _ChatScreenState extends State<ChatScreen> {
     final active = activity.activeTask;
     final ahead = active?.queueAhead ?? 0;
     final hint = switch (active?.status) {
-      'waiting_input' => S.chat(c, 'Agent 正在等待审批，请处理上方请求'),
+      'waiting_input' when permissions.any((p) => p['kind'] != 'question') =>
+        S.chat(c, 'Agent 正在等待审批，请处理上方请求'),
+      'waiting_input' => S.of(c, 'officeWaitingInput'),
       'pending' =>
         ahead > 0
             ? S.chat(c, '排队中 · 前面还有 %d 个任务，结束后自动执行', ahead)
             : S.chat(c, '正在启动…'),
       _ => '',
     };
-    final pending = permissions;
+    final selectedId = widget.initialPermissionId;
+    final pending = selectedId == null
+        ? permissions
+        : [
+            ...permissions.where((p) => p['id'] == selectedId),
+            ...permissions.where((p) => p['id'] != selectedId),
+          ];
     final turns = TranscriptTurn.fromEvents(events);
     final scheme = Theme.of(c).colorScheme;
     final surface = RymeshTheme.chatBubble(c);
@@ -439,7 +690,9 @@ class _ChatScreenState extends State<ChatScreen> {
         appBar: AppBar(
           backgroundColor: Colors.transparent,
           leading: HeaderBack(fill: surface),
-          centerTitle: true,
+          leadingWidth: 48,
+          titleSpacing: 2,
+          centerTitle: false,
           title: Material(
             color: surface,
             borderRadius: BorderRadius.circular(RymeshTheme.composerRadius),
@@ -505,18 +758,16 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
           actions: [
-            HeaderButton(
+            _headerAction(
               key: const Key('chat-terminal-button'),
               tooltip: S.chat(c, '终端'),
-              fill: surface,
-              icon: const Icon(Icons.terminal, size: 19),
+              icon: Icons.terminal,
               onPressed: openTerminal,
             ),
-            HeaderButton(
+            _headerAction(
               key: const Key('chat-files-button'),
               tooltip: S.chat(c, '浏览文件'),
-              fill: surface,
-              icon: const Icon(Icons.folder_open, size: 19),
+              icon: Icons.folder_open,
               onPressed: openFiles,
             ),
             HeaderButton(
@@ -548,45 +799,51 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             Expanded(
               flex: pending.isEmpty ? 1 : 2,
-              child: isDraft && events.isEmpty && !sending
-                  ? _emptyDraft(c)
-                  : loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : failure != null
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(S.of(c, 'error')),
-                          Text('$failure'),
-                          TextButton(
-                            onPressed: load,
-                            child: Text(S.of(c, 'retry')),
-                          ),
-                        ],
-                      ),
-                    )
-                  : ListView.builder(
-                      controller: scroll,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 12,
-                      ),
-                      itemCount: turns.length,
-                      itemBuilder: (context, index) {
-                        final day = _day(turns[index].user?.ts);
-                        final before = index == 0
-                            ? null
-                            : _day(turns[index - 1].user?.ts);
-                        return Column(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if (inputFocus.hasFocus) inputFocus.unfocus();
+                },
+                child: isDraft && events.isEmpty && !sending
+                    ? _emptyDraft(c)
+                    : loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : failure != null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (day != null && day != before)
-                              _dateChip(context, turns[index].user!.ts),
-                            buildTurn(turns[index], pending),
+                            Text(S.of(c, 'error')),
+                            Text('$failure'),
+                            TextButton(
+                              onPressed: load,
+                              child: Text(S.of(c, 'retry')),
+                            ),
                           ],
-                        );
-                      },
-                    ),
+                        ),
+                      )
+                    : ListView.builder(
+                        controller: scroll,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
+                        ),
+                        itemCount: turns.length,
+                        itemBuilder: (context, index) {
+                          final day = _day(turns[index].user?.ts);
+                          final before = index == 0
+                              ? null
+                              : _day(turns[index - 1].user?.ts);
+                          return Column(
+                            children: [
+                              if (day != null && day != before)
+                                _dateChip(context, turns[index].user!.ts),
+                              buildTurn(turns[index], pending),
+                            ],
+                          );
+                        },
+                      ),
+              ),
             ),
             if (session.readOnly.isNotEmpty)
               SafeArea(
@@ -646,149 +903,9 @@ class _ChatScreenState extends State<ChatScreen> {
                             ],
                           ),
                         ),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Container(
-                            margin: const EdgeInsets.only(bottom: 2),
-                            width: 48,
-                            height: 48,
-                            decoration: BoxDecoration(
-                              color: surface,
-                              shape: BoxShape.circle,
-                            ),
-                            child: uploading
-                                ? const Center(
-                                    child: SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                  )
-                                : IconButton(
-                                    key: const Key('composer-plus'),
-                                    tooltip: S.chat(c, '上传'),
-                                    onPressed: showUploadMenu,
-                                    icon: const Icon(Icons.add, size: 26),
-                                  ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOut,
-                              padding: const EdgeInsets.fromLTRB(18, 2, 6, 2),
-                              decoration: BoxDecoration(
-                                color: surface,
-                                borderRadius: BorderRadius.circular(28),
-                                border: Border.all(
-                                  color: inputFocused
-                                      ? const Color(0xFF3B82F6).withValues(
-                                          alpha: 0.65,
-                                        )
-                                      : scheme.outline.withValues(alpha: 0.35),
-                                  width: inputFocused ? 1.4 : 0.7,
-                                ),
-                                boxShadow: inputFocused
-                                    ? [
-                                        BoxShadow(
-                                          color: const Color(0xFF3B82F6)
-                                              .withValues(alpha: 0.16),
-                                          blurRadius: 14,
-                                          spreadRadius: 1,
-                                        ),
-                                      ]
-                                    : null,
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      key: const Key('composer-field'),
-                                      controller: input,
-                                      focusNode: inputFocus,
-                                      minLines: 1,
-                                      maxLines: 6,
-                                      onSubmitted: (_) => send(),
-                                      decoration: InputDecoration(
-                                        hintText: active != null
-                                            ? S.chat(c, '等待当前回复完成…')
-                                            : S.of(c, 'message'),
-                                        filled: false,
-                                        border: InputBorder.none,
-                                        enabledBorder: InputBorder.none,
-                                        focusedBorder: InputBorder.none,
-                                        isDense: true,
-                                        contentPadding:
-                                            const EdgeInsets.symmetric(
-                                              vertical: 14,
-                                            ),
-                                      ),
-                                    ),
-                                  ),
-                                  AnimatedSwitcher(
-                                    duration: const Duration(milliseconds: 200),
-                                    transitionBuilder: (child, anim) =>
-                                        ScaleTransition(
-                                          scale: CurvedAnimation(
-                                            parent: anim,
-                                            curve: Curves.easeOutBack,
-                                          ),
-                                          child: FadeTransition(
-                                            opacity: anim,
-                                            child: child,
-                                          ),
-                                        ),
-                                    child: active != null
-                                        ? IconButton.filled(
-                                            key: const Key('stop-button'),
-                                            onPressed: stopping
-                                                ? null
-                                                : () => stop(active),
-                                            tooltip: S.chat(c, '停止'),
-                                            style: IconButton.styleFrom(
-                                              backgroundColor:
-                                                  const Color(0xFFD64545),
-                                              foregroundColor: Colors.white,
-                                            ),
-                                            icon: const Icon(
-                                              Icons.stop_rounded,
-                                            ),
-                                          )
-                                        : IconButton.filled(
-                                            key: const Key('send-button'),
-                                            onPressed:
-                                                sending ||
-                                                    loading ||
-                                                    failure != null
-                                                ? null
-                                                : send,
-                                            style: IconButton.styleFrom(
-                                              backgroundColor:
-                                                  (input.text.trim().isEmpty &&
-                                                          attachments.isEmpty)
-                                                      ? scheme.surfaceContainerHigh
-                                                      : const Color(0xFF2563EB),
-                                              foregroundColor:
-                                                  (input.text.trim().isEmpty &&
-                                                          attachments.isEmpty)
-                                                      ? scheme.onSurfaceVariant
-                                                      : Colors.white,
-                                            ),
-                                            icon: const Icon(
-                                              Icons.arrow_upward,
-                                            ),
-                                          ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                      if (_slashSuggestions(c).isNotEmpty)
+                        _buildSlashSuggestions(c, scheme),
+                      _buildComposer(c, active, scheme),
                     ],
                   ),
                 ),
@@ -799,6 +916,487 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _ensureSlashCommands() async {
+    _commandsLoaded = true;
+    try {
+      final list = await widget.api.commands(session.agent, node: widget.node);
+      if (mounted) setState(() => slashCommands = list);
+    } catch (_) {}
+  }
+
+  List<Json> _allSlashCommands(BuildContext c) {
+    final isEn = Localizations.localeOf(c).languageCode == 'en';
+    final fallback = <Json>[
+      {
+        'name': 'model',
+        'description': isEn ? 'Switch model' : '选择或切换模型',
+      },
+      {
+        'name': 'mode',
+        'description': isEn ? 'Switch permission mode' : '切换工作模式与权限',
+      },
+      {
+        'name': 'permissions',
+        'description': isEn ? 'Switch permission mode' : '切换权限模式',
+      },
+      {
+        'name': 'plan',
+        'description': isEn ? 'Switch to plan mode' : '切换到计划模式',
+      },
+    ];
+    final seen = <String>{};
+    final out = <Json>[];
+    for (final cmd in [...slashCommands, ...fallback]) {
+      final n = cmd['name']?.toString() ?? '';
+      if (n.isEmpty || !seen.add(n)) continue;
+      out.add(cmd);
+    }
+    return out;
+  }
+
+  List<Json> _slashSuggestions(BuildContext c) {
+    final text = input.text;
+    if (!text.startsWith('/') || text.contains(' ') || text.contains('\n')) {
+      return const [];
+    }
+    final q = text.substring(1).toLowerCase();
+    return _allSlashCommands(c)
+        .where((cmd) => (cmd['name']?.toString() ?? '').toLowerCase().startsWith(q))
+        .toList();
+  }
+
+  Future<bool> _handleClientSlashCommand(String rawText) async {
+    if (!rawText.startsWith('/')) return false;
+    final parts = rawText.substring(1).trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty) return false;
+    final name = parts.first.toLowerCase();
+    final arg = parts.length > 1 ? parts.sublist(1).join(' ').trim() : '';
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+
+    if (name == 'plan') {
+      input.clear();
+      setState(() => selectedProfile = 'plan');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('profile:${widget.node}:${session.agent}', 'plan');
+      if (mounted) {
+        showMessage(isEn ? 'Switched to plan mode' : '已切换到计划模式 (plan)');
+      }
+      return true;
+    }
+    if (name == 'mode' || name == 'permissions') {
+      input.clear();
+      if (arg.isEmpty) {
+        await chooseProfile();
+      } else {
+        setState(() => selectedProfile = arg);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('profile:${widget.node}:${session.agent}', arg);
+        if (mounted) {
+          showMessage(isEn ? 'Mode set to $arg' : '已切换到模式：$arg');
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  Widget _buildSlashSuggestions(BuildContext c, ColorScheme scheme) {
+    final items = _slashSuggestions(c);
+    final isDark = Theme.of(c).brightness == Brightness.dark;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      constraints: const BoxConstraints(maxHeight: 200),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF22242C) : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.08),
+          width: 0.8,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.08),
+            blurRadius: 14,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => Divider(
+          height: 0.5,
+          indent: 14,
+          endIndent: 14,
+          color: scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+        itemBuilder: (ctx, i) {
+          final cmd = items[i];
+          final name = cmd['name']?.toString() ?? '';
+          final desc = cmd['description']?.toString() ?? '';
+          return InkWell(
+            onTap: () async {
+              if (name == 'mode' || name == 'permissions') {
+                input.clear();
+                await chooseProfile();
+              } else if (name == 'plan') {
+                await _handleClientSlashCommand('/plan');
+              } else if (name == 'model') {
+                input.clear();
+                await chooseModel();
+              } else {
+                final text = '/$name';
+                input.value = TextEditingValue(
+                  text: text,
+                  selection: TextSelection.collapsed(offset: text.length),
+                );
+              }
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              child: Row(
+                children: [
+                  Text(
+                    '/$name',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  if (desc.isNotEmpty) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        desc,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildComposer(BuildContext c, Task? active, ColorScheme scheme) {
+    final isDark = Theme.of(c).brightness == Brightness.dark;
+    final isEn = Localizations.localeOf(c).languageCode == 'en';
+    final hasContent =
+        input.text.trim().isNotEmpty || attachments.isNotEmpty;
+    final expanded = inputFocused || hasContent || voiceListening;
+    final cardBg = isDark ? const Color(0xFF22242C) : Colors.white;
+    final borderCol = voiceListening
+        ? const Color(0xFFEF4444).withValues(alpha: 0.55)
+        : (isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.08));
+    final hintText = active != null
+        ? S.chat(c, '等待当前回复完成…')
+        : voiceListening
+        ? (isEn ? 'Listening…' : '正在聆听…')
+        : (isEn ? 'Ask $agent' : '询问 $agent');
+    final modelText =
+        (sessionSettings['model']?.toString().trim().isNotEmpty ?? false)
+        ? sessionSettings['model'].toString().trim()
+        : S.chat(c, '默认模型');
+
+    Widget plusButton({required bool keyed}) => SizedBox(
+      width: 40,
+      height: 40,
+      child: uploading
+          ? const Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          : IconButton(
+              key: keyed ? const Key('composer-plus') : null,
+              padding: EdgeInsets.zero,
+              tooltip: S.chat(c, '上传'),
+              onPressed: showUploadMenu,
+              icon: Icon(
+                Icons.add,
+                size: 25,
+                color: scheme.onSurface,
+              ),
+            ),
+    );
+
+    Widget trailingButton({required bool keyed}) => AnimatedSwitcher(
+      duration: const Duration(milliseconds: 180),
+      transitionBuilder: (child, anim) => ScaleTransition(
+        scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack),
+        child: FadeTransition(opacity: anim, child: child),
+      ),
+      child: active != null
+          ? SizedBox(
+              key: const ValueKey('stop-button-wrap'),
+              width: 38,
+              height: 38,
+              child: IconButton.filled(
+                key: keyed ? const Key('stop-button') : null,
+                padding: EdgeInsets.zero,
+                onPressed: stopping ? null : () => stop(active),
+                tooltip: S.chat(c, '停止'),
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFFD64545),
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.stop_rounded, size: 20),
+              ),
+            )
+          : voiceListening
+          ? SizedBox(
+              key: const ValueKey('voice-stop-wrap'),
+              width: 38,
+              height: 38,
+              child: IconButton.filled(
+                key: keyed ? const Key('composer-voice-stop') : null,
+                padding: EdgeInsets.zero,
+                onPressed: toggleVoiceInput,
+                tooltip: S.chat(c, '停止'),
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xFFEF4444),
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.stop_rounded, size: 20),
+              ),
+            )
+          : hasContent
+          ? SizedBox(
+              key: const ValueKey('send-button-wrap'),
+              width: 38,
+              height: 38,
+              child: IconButton.filled(
+                key: keyed ? const Key('send-button') : null,
+                padding: EdgeInsets.zero,
+                onPressed: sending || loading || failure != null ? null : send,
+                style: IconButton.styleFrom(
+                  backgroundColor: isDark
+                      ? Colors.white
+                      : const Color(0xFF171718),
+                  foregroundColor: isDark
+                      ? const Color(0xFF171718)
+                      : Colors.white,
+                ),
+                icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+              ),
+            )
+          : SizedBox(
+              key: const ValueKey('voice-button-wrap'),
+              width: 40,
+              height: 40,
+              child: IconButton(
+                key: keyed ? const Key('composer-voice') : null,
+                padding: EdgeInsets.zero,
+                tooltip: isEn ? 'Voice input' : '语音输入',
+                onPressed: toggleVoiceInput,
+                icon: Icon(
+                  Icons.mic_none_rounded,
+                  size: 24,
+                  color: scheme.onSurface,
+                ),
+              ),
+            ),
+    );
+
+    final textField = TextField(
+      key: const Key('composer-field'),
+      controller: input,
+      focusNode: inputFocus,
+      minLines: 1,
+      maxLines: 6,
+      textAlign: TextAlign.start,
+      onSubmitted: (_) => send(),
+      style: TextStyle(
+        fontSize: 16,
+        height: 1.4,
+        color: scheme.onSurface,
+      ),
+      decoration: InputDecoration(
+        hintText: hintText,
+        hintStyle: TextStyle(
+          fontSize: 16,
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+        ),
+        filled: false,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+      ),
+    );
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: expanded ? 1.0 : 0.0),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, _) {
+        final inlineAlpha = (1.0 - t * 2.2).clamp(0.0, 1.0);
+        final barAlpha = ((t - 0.25) / 0.75).clamp(0.0, 1.0);
+        final radius = 28.0 - 6.0 * t;
+        final pad = EdgeInsets.lerp(
+          const EdgeInsets.fromLTRB(8, 5, 8, 5),
+          const EdgeInsets.fromLTRB(12, 10, 10, 8),
+          t,
+        )!;
+        return Container(
+          padding: pad,
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(
+              color: borderCol,
+              width: voiceListening ? 1.2 : 0.8,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.08),
+                blurRadius: 18,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (t < 0.99)
+                    ClipRect(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: (1.0 - t).clamp(0.0, 1.0),
+                        child: Opacity(
+                          opacity: inlineAlpha,
+                          child: IgnorePointer(
+                            ignoring: t > 0.3,
+                            child: plusButton(keyed: t < 0.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    key: const ValueKey('composer-field-expanded'),
+                    child: textField,
+                  ),
+                  if (t < 0.99)
+                    ClipRect(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        widthFactor: (1.0 - t).clamp(0.0, 1.0),
+                        child: Opacity(
+                          opacity: inlineAlpha,
+                          child: IgnorePointer(
+                            ignoring: t > 0.3,
+                            child: trailingButton(keyed: t < 0.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (t > 0.01)
+                ClipRect(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: t.clamp(0.0, 1.0),
+                    child: Opacity(
+                      opacity: barAlpha,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Row(
+                          children: [
+                            plusButton(keyed: t >= 0.5),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: InkWell(
+                                key: const Key('composer-model-pill'),
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: chooseModel,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 6,
+                                  ),
+                                  child: Text(
+                                    modelText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                      color: scheme.onSurface.withValues(
+                                        alpha: 0.82,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const Spacer(),
+                            if (voiceListening)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Text(
+                                  isEn ? 'Listening…' : '正在听…',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFFEF4444),
+                                  ),
+                                ),
+                              )
+                            else if (active == null && hasContent)
+                              SizedBox(
+                                width: 38,
+                                height: 38,
+                                child: IconButton(
+                                  padding: EdgeInsets.zero,
+                                  tooltip: isEn ? 'Voice input' : '语音输入',
+                                  onPressed: toggleVoiceInput,
+                                  icon: Icon(
+                                    Icons.mic_none_rounded,
+                                    size: 22,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            if (active == null && hasContent && !voiceListening)
+                              const SizedBox(width: 4),
+                            trailingButton(keyed: t >= 0.5),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   void openTerminal() => Navigator.push(
     context,
     MaterialPageRoute<void>(
@@ -806,7 +1404,7 @@ class _ChatScreenState extends State<ChatScreen> {
         api: widget.api,
         node: widget.node,
         cwd: cwd,
-        sessionId: isDraft ? 'server' : session.id,
+        sessionId: isDraft ? 'draft:$cwd' : session.id,
       ),
     ),
   );
@@ -1072,20 +1670,94 @@ class _ChatScreenState extends State<ChatScreen> {
     final b = await widget.api.bootstrap(node: widget.node);
     final options = (b.profiles[session.agent] as List? ?? const [])
         .whereType<Map>()
-        .map((m) => m['id'].toString())
+        .where((m) => (m['id']?.toString() ?? '').isNotEmpty)
         .toList();
     if (!mounted || options.isEmpty) return;
     final choice = await showDialog<String>(
       context: context,
-      builder: (c) => SimpleDialog(
-        children: [
-          for (final o in options)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, o),
-              child: Text(o),
-            ),
-        ],
-      ),
+      builder: (c) {
+        final colors = Theme.of(c).colorScheme;
+        return SimpleDialog(
+          title: Text(S.chat(c, '默认模式')),
+          children: [
+            for (final o in options)
+              Builder(
+                builder: (_) {
+                  final id = o['id'].toString();
+                  final rawLabel = o['label']?.toString() ?? '';
+                  final label = rawLabel.isNotEmpty ? S.tr(c, rawLabel) : id;
+                  final rawDetail = o['detail']?.toString() ?? '';
+                  final detail = rawDetail.isNotEmpty ? S.tr(c, rawDetail) : '';
+                  final selected = id == profile;
+                  final dangerous = o['dangerous'] == true;
+                  return SimpleDialogOption(
+                    onPressed: () => Navigator.pop(c, id),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        label,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: dangerous
+                                              ? colors.error
+                                              : colors.onSurface,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      id,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontFamily: 'monospace',
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (detail.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    detail,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          if (selected)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 8, top: 2),
+                              child: Icon(
+                                Icons.check,
+                                size: 18,
+                                color: colors.primary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        );
+      },
     );
     if (choice != null && mounted) {
       setState(() => selectedProfile = choice);
@@ -1532,12 +2204,47 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Widget _headerAction({
+    required Key key,
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onPressed,
+  }) => Center(
+    child: IconButton(
+      key: key,
+      tooltip: tooltip,
+      onPressed: onPressed,
+      icon: Icon(icon, size: 19),
+      style: IconButton.styleFrom(
+        backgroundColor: Colors.transparent,
+        padding: EdgeInsets.zero,
+        fixedSize: const Size(38, 40),
+        minimumSize: const Size(38, 40),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    ),
+  );
+
   Widget buildTurn(TranscriptTurn turn, List<Json> pending) {
-    Widget tile(ConversationEvent event, {bool expanded = false}) => EventTile(
+    Widget tile(
+      ConversationEvent event, {
+      bool expanded = false,
+      Widget? footer,
+      ConversationEvent? prompt,
+      Map<String, num> replyUsage = const {},
+    }) => EventTile(
       key: PageStorageKey(('event', event.seq)),
       event: event,
       loadField: loadField,
       expanded: expanded,
+      footer: footer,
+      replyUsage: replyUsage,
+      onRegenerate: prompt == null ? null : () => _regenerate(prompt),
+      canRegenerate: _canRegenerate,
+      onReadAloud: event.kind == 'assistant'
+          ? (text) => _readAloud(event.seq, text)
+          : null,
+      speaking: _speakingSeq == event.seq,
       pending: pending.any(
         (permission) => permission['id'] == event.payload['permission_id'],
       ),
@@ -1584,11 +2291,15 @@ class _ChatScreenState extends State<ChatScreen> {
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      S.chat(context, '执行过程 · %d 步', turn.steps.length),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    Flexible(
+                      child: Text(
+                        S.chat(context, '执行过程 · %d 步', turn.steps.length),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                     Icon(
@@ -1601,8 +2312,21 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           );
-    final hasFinal =
-        turn.answer.isNotEmpty && turn.answer.first.kind == 'assistant';
+    final answer = turn.answer.firstOrNull;
+    final hasFinal = answer?.kind == 'assistant';
+    final user = turn.user;
+    final prompt = hasFinal && answer!.payload['console'] != true
+        ? (user != null && user.taskId == answer.taskId)
+              ? user
+              : events.reversed
+                    .where(
+                      (event) =>
+                          event.kind == 'user' &&
+                          event.taskId == answer.taskId &&
+                          event.seq < answer.seq,
+                    )
+                    .firstOrNull
+        : null;
     final stepTiles = open
         ? Padding(
             padding: const EdgeInsets.only(right: 24, bottom: 6),
@@ -1622,12 +2346,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (turn.user case final user?) tile(user),
           for (final event in visibleAttention) tile(event),
           if (hasAgent && hasFinal) ...[
-            EventTile(
-              key: PageStorageKey(('event', turn.answer.first.seq)),
-              event: turn.answer.first,
-              loadField: loadField,
-              footer: chip,
-            ),
+            tile(answer!, footer: chip, prompt: prompt, replyUsage: turn.replyUsage),
             ?stepTiles,
             for (final event in turn.answer.skip(1)) tile(event),
           ] else ...[
@@ -1685,7 +2404,7 @@ class _ChatScreenState extends State<ChatScreen> {
           borderRadius: BorderRadius.circular(14),
         ),
         child: Text(
-          '$label ${clockOf(ts)}',
+          label,
           style: const TextStyle(
             color: Colors.white,
             fontSize: 12,
@@ -1703,12 +2422,14 @@ Future<Route<void>> chatRoute({
   required String node,
   required Session session,
   required Bootstrap data,
+  String? initialPermissionId,
 }) async {
   final prefs = await SharedPreferences.getInstance();
   return MaterialPageRoute<void>(
     builder: (_) => ChatScreen(
       api: api,
       session: session,
+      initialPermissionId: initialPermissionId,
       node: node,
       profile: data.defaultProfile(session.agent),
       agentLabel: data.agents
@@ -1902,7 +2623,11 @@ class _DirectoryPickerSheetState extends State<_DirectoryPickerSheet> {
       final resolved = (data['path'] as String?) ?? trimmed;
       final rawEntries = (data['entries'] as List? ?? const []).cast<Json>();
       final dirs = rawEntries
-          .where((e) => e['type'] == 'dir' && !(e['name']?.toString().startsWith('.') ?? false))
+          .where(
+            (e) =>
+                (e['dir'] == true || e['type'] == 'dir') &&
+                !(e['name']?.toString().startsWith('.') ?? false),
+          )
           .toList()
         ..sort(
           (a, b) => (a['name']?.toString() ?? '').toLowerCase().compareTo(

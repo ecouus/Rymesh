@@ -458,5 +458,21 @@
   "项目本地设置": "local project settings",
   "项目设置": "project settings",
   "验证连接": "Checking the connection",
-  "默认": "Default"
+  "默认": "Default",
+  "- **%s**：%s": "- **%s**: %s",
+  "切换工作模式（只读/写入/计划/全权限）": "Switch working mode (read-only/write/plan/full)",
+  "切换权限模式": "Switch permission mode",
+  "切换到计划模式": "Switch to plan mode",
+  "[模式]": "[mode]",
+  "查看已配置的 MCP 服务器": "View configured MCP servers",
+  "查看已安装的 Skills": "View installed Skills",
+  "查看当前目录的 git 改动": "Show git status and diff summary",
+  "生成或更新当前项目的 AGENTS.md": "Generate or update AGENTS.md for this project",
+  "未检测到 MCP 服务": "No MCP servers detected",
+  "未检测到已安装的 Skill": "No installed Skills detected",
+  "当前目录不是 Git 仓库或无法读取改动。": "Not a git repository or failed to inspect changes.",
+  "当前工作区干净，没有未提交的改动。": "Working tree is clean, no uncommitted changes.",
+  "请在客户端中直接切换模式（可选：read-only、workspace-write、plan、danger-full-access）。": "Switch mode directly in the app (options: read-only, workspace-write, plan, danger-full-access).",
+  "自动审查": "Auto-review",
+  "常规操作由 Codex 审查子代理自动放行，高风险操作再请求批准": "Routine actions are approved automatically by Codex's reviewer; high-risk actions ask for approval"
 }

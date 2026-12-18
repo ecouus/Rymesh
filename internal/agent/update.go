@@ -21,7 +21,7 @@ type agentCLISpec struct {
 }
 
 var AgentCLISpecs = map[string]agentCLISpec{
-	"codex":  {Package: "@openai/codex", Label: "Codex CLI"},
+	"codex":  {Package: "@openai/codex", Label: "Codex"},
 	"claude": {Package: "@anthropic-ai/claude-code", Label: "Claude Code"},
 }
 

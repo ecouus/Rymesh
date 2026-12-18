@@ -43,3 +43,29 @@ func TestNormalizeACP(t *testing.T) {
 		t.Fatalf("commands should not be a transcript event: %+v", got)
 	}
 }
+
+func TestNormalizeReplyMetrics(t *testing.T) {
+	codex := normalizeCodexRPC("rymesh/usage", map[string]any{
+		"usage":             map[string]any{"inputTokens": 5, "cachedInputTokens": 3},
+		"tokens_per_second": 42.5,
+	})
+	if usage := codex[0].Payload.(map[string]any)["usage"].(map[string]any); usage["tokens_per_second"] != 42.5 || usage["cached_input_tokens"] != 3 {
+		t.Fatalf("Codex usage = %+v", usage)
+	}
+	acp := normalizeACP(map[string]any{"acp": "usage", "payload": map[string]any{
+		"usage": map[string]any{"contextTokens": 3400},
+	}})
+	if usage := acp[0].Payload.(map[string]any)["usage"].(map[string]any); usage["context_tokens"] != 3400 {
+		t.Fatalf("ACP usage = %+v", usage)
+	}
+	claude := normalizeClaude(map[string]any{"type": "assistant", "message": map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": "hello"}},
+		"usage":   map[string]any{"input_tokens": 8, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 30},
+	}})
+	if len(claude) != 2 || claude[1].Kind != "usage" {
+		t.Fatalf("Claude events = %+v", claude)
+	}
+	if usage := claude[1].Payload.(map[string]any)["usage"].(map[string]any); usage["context_tokens"] != float64(238) {
+		t.Fatalf("Claude usage = %+v", usage)
+	}
+}

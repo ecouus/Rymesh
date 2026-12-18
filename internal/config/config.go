@@ -305,8 +305,20 @@ func mustB64(s string) []byte {
 
 // AllowedCWD validates a user-supplied working directory.
 func (c *Config) AllowedCWD(p string) (string, error) {
+	p = strings.TrimSpace(p)
 	if p == "" {
 		p = c.DefaultDir()
+	}
+	fullTilde := string(rune(0xff5e))
+	if p == "~" || p == fullTilde || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, fullTilde+"/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" || p == fullTilde {
+				p = home
+			} else {
+				rest := strings.TrimPrefix(strings.TrimPrefix(p, "~/"), fullTilde+"/")
+				p = filepath.Join(home, rest)
+			}
+		}
 	}
 	if !filepath.IsAbs(p) {
 		return "", errors.New("工作目录必须是绝对路径")

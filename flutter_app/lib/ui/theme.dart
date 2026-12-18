@@ -44,41 +44,53 @@ class RymeshTheme {
       _dark(c) ? const Color(0xff3b64d8) : const Color(0xff3d6bf0);
   static const status = Color(0xff3d6bf0);
 
-  /// Round agent avatar: HD brand marks for Claude, Codex, Hermes (and sleek
-  /// orbit mark for Antigravity / agy).
+  /// Round agent avatar calibrated to Clawket's optical PlatformDisc formula:
+  /// tile artwork overscans (1.02 / fill) so its tile fills the circle edge to
+  /// edge without showing corners; bare marks span 54% of the diameter.
   static Widget agentGlyph(
     BuildContext context,
     String agent, {
-    double size = 48,
+    double size = 56,
   }) {
     final colors = Theme.of(context).colorScheme;
     final dark = _dark(context);
+    final discGround = dark ? const Color(0xff262830) : Colors.white;
     Widget photoDisc(
       String asset, {
       Color? bg,
-      double padding = 0,
-      double scale = 1.0,
+      double boxRatio = 1.0,
+      bool border = true,
     }) => Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: bg ?? Colors.white,
-        border: Border.all(color: colors.outline, width: .5),
+        color: bg ?? discGround,
+        border: border
+            ? Border.all(
+                color: colors.outline.withValues(alpha: dark ? 0.5 : 0.75),
+                width: 0.5,
+              )
+            : null,
       ),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: EdgeInsets.all(padding),
-        child: Transform.scale(
-          scale: scale,
-          child: Image.asset(
-            asset,
-            fit: BoxFit.contain,
-            filterQuality: FilterQuality.medium,
-            errorBuilder: (_, _, _) => Icon(
-              Icons.smart_toy_outlined,
-              size: size * .48,
-              color: colors.onSurfaceVariant,
+      child: Center(
+        child: OverflowBox(
+          maxWidth: size * boxRatio,
+          maxHeight: size * boxRatio,
+          child: SizedBox(
+            width: size * boxRatio,
+            height: size * boxRatio,
+            child: Image.asset(
+              asset,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.high,
+              isAntiAlias: true,
+              errorBuilder: (_, _, _) => Icon(
+                Icons.smart_toy_outlined,
+                size: size * .48,
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -86,54 +98,49 @@ class RymeshTheme {
     );
     switch (agent) {
       case 'claude':
+        // Bare mark (fill=0.85): 0.54 / 0.85 = 0.635
         return photoDisc(
           'assets/agents/claude.png',
-          bg: dark ? const Color(0xff3a2a22) : const Color(0xfffbeee8),
-          padding: size * .19,
+          bg: discGround,
+          boxRatio: 0.635,
         );
       case 'codex':
+        // Tile artwork (fill=0.81): 1.02 / 0.81 = 1.26 (fills circle edge-to-edge)
         return photoDisc(
           'assets/agents/codex.png',
           bg: Colors.white,
-          scale: 1.15,
+          boxRatio: 1.26,
+          border: false,
         );
       case 'hermes':
+        // Tile artwork (fill=0.79): 1.02 / 0.79 = 1.29
         return photoDisc(
           'assets/agents/hermes.png',
           bg: Colors.white,
-          scale: 1.10,
+          boxRatio: 1.29,
+          border: false,
         );
       case 'pi':
+        // Bare mark (fill=0.59, optical=0.92): (0.54 * 0.92) / 0.59 = 0.842
         return photoDisc(
           'assets/agents/pi.png',
-          bg: Colors.white,
-          padding: size * .14,
+          bg: discGround,
+          boxRatio: 0.842,
         );
       case 'dsh':
+        // Tile artwork (fill=0.93): 1.02 / 0.93 = 1.10
         return photoDisc(
           'assets/agents/dsh.png',
           bg: Colors.white,
-          scale: 1.12,
+          boxRatio: 1.10,
+          border: false,
         );
       case 'agy':
-        return Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: colors.outline, width: .5),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xff4285f4), Color(0xff7b61ff)],
-            ),
-          ),
-          child: Icon(
-            Icons.auto_awesome,
-            color: Colors.white,
-            size: size * .50,
-          ),
+        // Bare mark (fill=0.80): 0.54 / 0.80 = 0.675
+        return photoDisc(
+          'assets/agents/agy.png',
+          bg: discGround,
+          boxRatio: 0.675,
         );
     }
     return Container(

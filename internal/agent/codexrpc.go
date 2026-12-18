@@ -36,16 +36,52 @@ type codexSession struct {
 	pmu     sync.Mutex
 	pending map[string]string // request id -> method
 
-	state    sync.Mutex
-	threadID string
-	model    string
-	items    map[string]json.RawMessage // fileChange items, for their approval cards
-	usage    json.RawMessage
-	status    string
-	message   string
-	finished  bool
-	deltaText strings.Builder
-	lastDelta time.Time
+	state       sync.Mutex
+	threadID    string
+	model       string
+	items       map[string]json.RawMessage // fileChange items, for their approval cards
+	usage       json.RawMessage
+	status      string
+	message     string
+	finished    bool
+	deltaText   strings.Builder
+	lastDelta   time.Time
+	replyTiming codexReplyTiming
+}
+
+// Measure a single streamed answer. A turn with other items or a request for
+// approval can include tokens and elapsed time that are unrelated to the reply.
+type codexReplyTiming struct {
+	first, last       time.Time
+	firstBytes, bytes int
+	messages          int
+	interrupted       bool
+}
+
+func (t *codexReplyTiming) recordDelta(now time.Time, size int) {
+	if t.first.IsZero() {
+		t.first, t.firstBytes = now, size
+	}
+	t.last = now
+	t.bytes += size
+}
+
+func (t *codexReplyTiming) tokensPerSecond(usage json.RawMessage) float64 {
+	elapsed := t.last.Sub(t.first)
+	if t.interrupted || t.messages != 1 || t.bytes <= t.firstBytes || elapsed < 500*time.Millisecond {
+		return 0
+	}
+	var u struct {
+		Output    int64  `json:"outputTokens"`
+		Reasoning *int64 `json:"reasoningOutputTokens"`
+	}
+	if json.Unmarshal(usage, &u) != nil || u.Reasoning == nil || *u.Reasoning < 0 || u.Output <= *u.Reasoning {
+		return 0
+	}
+	// The clock starts when the first chunk arrives. Exclude its estimated
+	// share of the tokens rather than counting it as instant generation.
+	sampledShare := float64(t.bytes-t.firstBytes) / float64(t.bytes)
+	return float64(u.Output-*u.Reasoning) * sampledShare / elapsed.Seconds()
 }
 
 func newCodexSession(spec TaskSpec, control string, w *eventWriter, stdin io.WriteCloser,
@@ -57,16 +93,18 @@ func newCodexSession(spec TaskSpec, control string, w *eventWriter, stdin io.Wri
 
 // codexModes maps a console profile onto app-server settings. The approval
 // policy is what makes Codex ask instead of silently failing in its sandbox.
-func codexModes(profile string) (sandbox, approval, collab string) {
+func codexModes(profile string) (sandbox, approval, collab, reviewer string) {
 	switch profile {
 	case "workspace-write":
-		return "workspace-write", "on-request", "default"
+		return "workspace-write", "on-request", "default", ""
+	case "auto-review":
+		return "workspace-write", "on-request", "default", "auto_review"
 	case "danger-full-access":
-		return "danger-full-access", "never", "default"
+		return "danger-full-access", "never", "default", ""
 	case "plan":
-		return "read-only", "on-request", "plan"
+		return "read-only", "on-request", "plan", ""
 	}
-	return "read-only", "on-request", "default"
+	return "read-only", "on-request", "default", ""
 }
 
 func (c *codexSession) send(v any) {
@@ -190,7 +228,7 @@ func (c *codexSession) handleResponse(id string, result json.RawMessage, errMsg 
 			c.threadCommand(name, arg, r.Thread.ID)
 			return
 		}
-		_, _, collab := codexModes(c.spec.Profile)
+		_, _, collab, _ := codexModes(c.spec.Profile)
 		params := map[string]any{
 			"threadId": r.Thread.ID,
 			"input":    []any{map[string]any{"type": "text", "text": c.spec.Prompt}},
@@ -218,8 +256,11 @@ func (c *codexSession) handleResponse(id string, result json.RawMessage, errMsg 
 
 // openThread starts the conversation's thread, or resumes it.
 func (c *codexSession) openThread() {
-	sandbox, approval, _ := codexModes(c.spec.Profile)
+	sandbox, approval, _, reviewer := codexModes(c.spec.Profile)
 	params := map[string]any{"cwd": c.spec.Cwd, "sandbox": sandbox, "approvalPolicy": approval}
+	if reviewer != "" {
+		params["approvalsReviewer"] = reviewer
+	}
 	if c.spec.Model != "" {
 		params["model"] = c.spec.Model
 	}
@@ -259,7 +300,7 @@ func (c *codexSession) command(name, arg string) {
 		}
 		c.finish(store.StatusCompleted, "")
 	case "status":
-		sandbox, approval, collab := codexModes(c.spec.Profile)
+		sandbox, approval, collab, _ := codexModes(c.spec.Profile)
 		lines := []string{
 			fmt.Sprintf("**模型**：%s　**推理强度**：%s", OrDefault(c.spec.Model, "默认"), OrDefault(c.spec.Effort, "默认")),
 			fmt.Sprintf("**权限**：%s（sandbox %s，approval %s，%s 模式）", profileLabel("codex", c.spec.Profile), sandbox, approval, collab),
@@ -268,6 +309,9 @@ func (c *codexSession) command(name, arg string) {
 		}
 		c.reply(strings.Join(lines, "\n\n"))
 		c.finish(store.StatusCompleted, "")
+	case "init":
+		c.spec.Prompt = "Please inspect this repository and create or update a concise AGENTS.md documenting the project structure, build/test commands, and conventions."
+		c.openThread()
 	case "compact", "review":
 		if name == "compact" && (c.spec.IsNew || c.spec.NativeID == "") {
 			c.reply("还没有可以压缩的对话。")
@@ -366,10 +410,12 @@ func (c *codexSession) handleNotification(method string, params json.RawMessage,
 		}
 		if json.Unmarshal(params, &p) == nil && p.Delta != "" {
 			c.state.Lock()
+			now := time.Now()
+			c.replyTiming.recordDelta(now, len(p.Delta))
 			c.deltaText.WriteString(p.Delta)
 			var snapshot string
-			if time.Since(c.lastDelta) >= 150*time.Millisecond {
-				c.lastDelta = time.Now()
+			if now.Sub(c.lastDelta) >= 150*time.Millisecond {
+				c.lastDelta = now
 				snapshot = c.deltaText.String()
 			}
 			c.state.Unlock()
@@ -380,7 +426,7 @@ func (c *codexSession) handleNotification(method string, params json.RawMessage,
 				})
 			}
 		}
-	case "item/started":
+	case "item/started", "item/completed":
 		var p struct {
 			Item struct {
 				ID   string `json:"id"`
@@ -388,15 +434,30 @@ func (c *codexSession) handleNotification(method string, params json.RawMessage,
 			} `json:"item"`
 		}
 		_ = json.Unmarshal(params, &p)
-		if p.Item.Type == "fileChange" {
+		c.state.Lock()
+		switch p.Item.Type {
+		case "agentMessage":
+		case "reasoning":
+			if method == "item/started" && !c.replyTiming.first.IsZero() {
+				c.replyTiming.interrupted = true
+			}
+		default:
+			c.replyTiming.interrupted = true
+		}
+		if method == "item/completed" {
+			if p.Item.Type == "agentMessage" {
+				c.replyTiming.messages++
+			}
+			c.deltaText.Reset()
+			c.lastDelta = time.Time{}
+		} else if p.Item.Type == "fileChange" {
 			var whole struct {
 				Item json.RawMessage `json:"item"`
 			}
 			_ = json.Unmarshal(params, &whole)
-			c.state.Lock()
 			c.items[p.Item.ID] = whole.Item
-			c.state.Unlock()
 		}
+		c.state.Unlock()
 	case "thread/tokenUsage/updated":
 		var p struct {
 			TokenUsage struct {
@@ -408,19 +469,19 @@ func (c *codexSession) handleNotification(method string, params json.RawMessage,
 		c.usage = p.TokenUsage.Last
 		c.state.Unlock()
 		return
-	case "item/completed":
-		c.state.Lock()
-		c.deltaText.Reset()
-		c.lastDelta = time.Time{}
-		c.state.Unlock()
 	case "turn/completed":
 		c.state.Lock()
 		c.deltaText.Reset()
 		c.lastDelta = time.Time{}
 		usage := c.usage
+		speed := c.replyTiming.tokensPerSecond(usage)
 		c.state.Unlock()
 		if len(usage) > 0 {
-			c.w.append(map[string]any{"method": "rymesh/usage", "params": map[string]any{"usage": usage}})
+			payload := map[string]any{"usage": usage}
+			if speed > 0 {
+				payload["tokens_per_second"] = speed
+			}
+			c.w.append(map[string]any{"method": "rymesh/usage", "params": payload})
 		}
 	}
 	if !codexLogged[method] {
@@ -457,6 +518,9 @@ func (c *codexSession) respond(id json.RawMessage, result any) {
 }
 
 func (c *codexSession) handleServerRequest(id json.RawMessage, method string, params json.RawMessage) {
+	c.state.Lock()
+	c.replyTiming.interrupted = true
+	c.state.Unlock()
 	req := CtlRequest{ID: util.RandomID(9), Kind: store.KindPermission}
 	var reply func(resp CtlResponse, ok bool) (any, string, string)
 	switch method {

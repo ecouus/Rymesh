@@ -1439,12 +1439,7 @@ func (s *Server) handleCwdCheck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) schedule() {
 	s.schedMu.Lock()
 	defer s.schedMu.Unlock()
-	cfg := s.config()
 	for {
-		active, err := s.store.CountActiveTasks()
-		if err != nil || active >= cfg.MaxConcurrent {
-			return
-		}
 		pending, err := s.store.RunnablePendingTasks(200)
 		if err != nil {
 			return

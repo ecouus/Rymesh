@@ -121,7 +121,7 @@ func (a *AgentSet) lookBinary(name string) (string, error) {
 func (a *AgentSet) detectCodex() AgentInfo {
 	info := AgentInfo{
 		Name:                "codex",
-		Label:               "Codex CLI",
+		Label:               "Codex",
 		SupportsResume:      true,
 		SupportsStream:      true,
 		SupportsPermissions: true,

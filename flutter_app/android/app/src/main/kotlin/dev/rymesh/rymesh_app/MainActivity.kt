@@ -23,6 +23,8 @@ class MainActivity : FlutterActivity() {
     private val channelName = "dev.rymesh.app/console"
     private lateinit var channel: MethodChannel
     private var consoleOrigin: String? = null
+    private var speech: ChatSpeech? = null
+    private var voiceInput: VoiceInput? = null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -32,6 +34,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        speech = ChatSpeech(this, engine.dartExecutor.binaryMessenger)
+        voiceInput = VoiceInput(this, engine.dartExecutor.binaryMessenger)
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, channelName)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -52,6 +56,35 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (voiceInput?.onRequestPermissionsResult(requestCode, grantResults) == true) return
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (voiceInput?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onStop() {
+        speech?.stop()
+        voiceInput?.cancel()
+        super.onStop()
+    }
+
+    override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        speech?.close()
+        speech = null
+        voiceInput?.close()
+        voiceInput = null
+        super.cleanUpFlutterEngine(engine)
     }
 
     private fun watchApprovals(origin: String, cookie: String) {

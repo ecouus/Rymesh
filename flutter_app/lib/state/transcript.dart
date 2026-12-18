@@ -5,8 +5,16 @@ class TranscriptTurn {
     final lastAssistant = events.lastIndexWhere(
       (e) => e.kind == 'assistant' || e.kind == 'assistant_delta',
     );
+    final finalReply = lastAssistant < 0 ? null : events[lastAssistant];
     for (var i = 0; i < events.length; i++) {
       final event = events[i];
+      if (finalReply?.kind == 'assistant' &&
+          finalReply!.payload['console'] != true &&
+          event.taskId == finalReply.taskId &&
+          (event.kind == 'usage' || event.kind == 'result')) {
+        _collectUsage(event.payload['usage']);
+        if (event.kind == 'usage') continue;
+      }
       if (lastAssistant >= 0 && i >= lastAssistant) {
         answer.add(event);
       } else if (const {'permission', 'error', 'plan'}.contains(event.kind)) {
@@ -21,6 +29,49 @@ class TranscriptTurn {
   final attention = <ConversationEvent>[];
   final steps = <ConversationEvent>[];
   final answer = <ConversationEvent>[];
+  final replyUsage = <String, num>{};
+
+  void _collectUsage(Object? usage) {
+    if (usage is! Map) return;
+    for (final key in const [
+      'input_tokens',
+      'output_tokens',
+      'context_tokens',
+      'tokens_per_second',
+    ]) {
+      final value = usage[key];
+      if (value is num && value.isFinite && value >= 0) replyUsage[key] = value;
+    }
+    final cached =
+        usage['cached_input_tokens'] ?? usage['cache_read_input_tokens'];
+    if (cached is num && cached.isFinite && cached >= 0) {
+      replyUsage['cached_input_tokens'] = cached;
+    }
+    // Anthropic reports uncached input separately from cache reads and writes.
+    if (usage.containsKey('cache_read_input_tokens') ||
+        usage.containsKey('cache_creation_input_tokens')) {
+      final input = usage['input_tokens'];
+      final written = usage['cache_creation_input_tokens'];
+      if (input is num) {
+        replyUsage['input_tokens'] =
+            input +
+            (cached is num ? cached : 0) +
+            (written is num ? written : 0);
+      }
+    }
+  }
+
+  static bool _hasUsage(Object? usage) =>
+      usage is Map &&
+      const [
+        'input_tokens',
+        'output_tokens',
+        'cached_input_tokens',
+        'cache_read_input_tokens',
+        'cache_creation_input_tokens',
+        'context_tokens',
+        'tokens_per_second',
+      ].any((key) => usage[key] is num);
 
   static List<TranscriptTurn> fromEvents(Iterable<ConversationEvent> events) {
     final visible = <ConversationEvent>[];
@@ -48,24 +99,19 @@ class TranscriptTurn {
             visible[idx] = event;
             continue;
           }
+        case 'status':
+          if (payload['status'] == 'completed') continue;
         case 'notice':
           if (payload['text'].toString().startsWith('任务结束：')) continue;
         case 'usage':
-          final usage = payload['usage'];
-          if (usage is! Map ||
-              ![
-                'input_tokens',
-                'output_tokens',
-                'cached_input_tokens',
-              ].any((key) => usage[key] is num && usage[key] != 0)) {
-            continue;
-          }
+          if (!_hasUsage(payload['usage'])) continue;
         case 'result':
           if (![
                 'duration_ms',
                 'num_turns',
               ].any((key) => payload[key] is num && payload[key] != 0) &&
-              payload['cost_usd'] == null) {
+              payload['cost_usd'] == null &&
+              !_hasUsage(payload['usage'])) {
             continue;
           }
         case 'tool':

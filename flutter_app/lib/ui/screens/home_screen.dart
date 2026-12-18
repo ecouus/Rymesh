@@ -36,12 +36,20 @@ class _HomeScreenState extends State<HomeScreen> {
   int loadVersion = 0;
   int tabIndex = 0;
   bool settingsVisited = false;
+  late final PageController _pageController = PageController(initialPage: 0);
   List<Json> pendingApprovals = [];
   Timer? approvalTimer;
 
   @override
   void initState() {
     super.initState();
+    _pageController.addListener(() {
+      if (!settingsVisited &&
+          _pageController.hasClients &&
+          (_pageController.page ?? 0) > 1.05) {
+        setState(() => settingsVisited = true);
+      }
+    });
     load();
     approvalTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       refreshApprovals();
@@ -84,13 +92,22 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void selectTab(int index) {
+  void selectTab(int index, {bool animatePage = true}) {
     final prev = tabIndex;
     if (prev == index) return;
     setState(() {
       tabIndex = index;
       if (index == 2) settingsVisited = true;
     });
+    if (animatePage && _pageController.hasClients) {
+      unawaited(
+        _pageController.animateToPage(
+          index,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
     if (prev == 2 && index != 2) refreshDevices();
     if (index == 1 && current != null) refreshBootstrap(current!);
   }
@@ -156,30 +173,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Offers the agents available on this device; each opens an empty draft.
-  Future<void> create(Bootstrap b) async {
-    final node = current!;
-    final agents = b.agents.where((a) => a.available).toList();
-    final picked = await showModalBottomSheet<Agent>(
-      context: context,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final a in agents)
-              ListTile(
-                key: ValueKey('agent-pick-${a.name}'),
-                leading: RymeshTheme.agentGlyph(sheet, a.name, size: 36),
-                title: Text(a.label),
-                onTap: () => Navigator.pop(sheet, a),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (picked != null && mounted) openDraft(picked.name, node, b);
-  }
-
   Future<void> refreshBootstrap(String node) async {
     try {
       final fresh = await widget.state.api!.bootstrap(node: node);
@@ -200,12 +193,18 @@ class _HomeScreenState extends State<HomeScreen> {
     await refreshBootstrap(node);
   }
 
-  Future<void> openChat(Session session, String node, Bootstrap data) async {
+  Future<void> openChat(
+    Session session,
+    String node,
+    Bootstrap data, {
+    String? initialPermissionId,
+  }) async {
     final route = await chatRoute(
       api: widget.state.api!,
       node: node,
       session: session,
       data: data,
+      initialPermissionId: initialPermissionId,
     );
     if (mounted) await Navigator.push(context, route);
     await refreshBootstrap(node);
@@ -218,7 +217,14 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final detail = await widget.state.api!.sessionDetail(id, node: node);
       final data = await widget.state.api!.bootstrap(node: node);
-      if (mounted) openChat(detail.session, node, data);
+      if (mounted) {
+        await openChat(
+          detail.session,
+          node,
+          data,
+          initialPermissionId: approval['id']?.toString(),
+        );
+      }
     } catch (error) {
       if (mounted) showFailure(error);
     }
@@ -231,6 +237,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _pageController.dispose();
     approvalTimer?.cancel();
     super.dispose();
   }
@@ -416,8 +423,6 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
   Widget _chatTab(BuildContext c, Bootstrap? b, Node? selected, bool showHero) {
-    final canCreate =
-        !loading && failure == null && b != null && b.agents.isNotEmpty;
     final isEmpty =
         failure != null ||
         b == null ||
@@ -516,29 +521,6 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.only(top: 4, bottom: 112),
               children: _roster(c, b),
             ),
-          if (canCreate)
-            Positioned(
-              right: 16,
-              bottom: 92,
-              child: Tooltip(
-                message: S.of(c, 'new'),
-                child: OutlinedButton(
-                  onPressed: () => create(b),
-                  style: OutlinedButton.styleFrom(
-                    shape: const CircleBorder(),
-                    fixedSize: const Size(52, 52),
-                    minimumSize: const Size(52, 52),
-                    padding: EdgeInsets.zero,
-                    elevation: 3,
-                    shadowColor: const Color(0x66111113),
-                    backgroundColor: Theme.of(c).colorScheme.primary,
-                    foregroundColor: Theme.of(c).colorScheme.onPrimary,
-                    side: BorderSide.none,
-                  ),
-                  child: const Icon(Icons.add, size: 26),
-                ),
-              ),
-            ),
         ],
       ),
     );
@@ -606,19 +588,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _officeTab(BuildContext c, Bootstrap? b, Node? selected) {
-    final nodeLabel = selected == null || selected.id == 'local'
-        ? S.of(c, 'thisConsole')
-        : selected.name;
     return Stack(
       fit: StackFit.expand,
       children: [
         OfficeScreen(
           active: tabIndex == 1,
-          nodeName: nodeLabel,
+          nodeId: current,
           nodeOnline: selected?.online ?? (b != null),
           loading: loading,
           bootstrap: b,
-          pendingApprovals: pendingApprovals,
+          topInset: MediaQuery.paddingOf(c).top + 100,
+          bottomInset: MediaQuery.paddingOf(c).bottom + 82,
           onOpenAgent: (agentName) {
             if (b != null && current != null) {
               openDraft(agentName, current!, b);
@@ -665,23 +645,28 @@ class _HomeScreenState extends State<HomeScreen> {
     final viewport = MediaQuery.of(c);
     final showHero =
         viewport.viewInsets.bottom == 0 && viewport.size.height > 560;
-    final currentApprovals = pendingApprovals
-        .where((p) => p['_node'] == null)
+    final currentApprovals = (b?.permissions ?? const <Json>[])
+        .where((p) => p['status'] == 'pending' && p['kind'] != 'question')
         .length;
 
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: [
-          IndexedStack(
-            index: tabIndex,
+          PageView(
+            controller: _pageController,
+            physics: const BouncingScrollPhysics(),
+            onPageChanged: (index) {
+              if (index != tabIndex) selectTab(index, animatePage: false);
+            },
             children: [
-              _chatTab(c, b, selected, showHero),
-              _officeTab(c, b, selected),
-              if (settingsVisited)
-                SettingsScreen(state: widget.state, embedded: true)
-              else
-                const SizedBox.shrink(),
+              _KeepAlivePage(child: _chatTab(c, b, selected, showHero)),
+              _KeepAlivePage(child: _officeTab(c, b, selected)),
+              _KeepAlivePage(
+                child: settingsVisited
+                    ? SettingsScreen(state: widget.state, embedded: true)
+                    : const SizedBox.shrink(),
+              ),
             ],
           ),
           if (viewport.viewInsets.bottom == 0)
@@ -766,52 +751,66 @@ class _AgentRow extends StatelessWidget {
     return InkWell(
       key: ValueKey('agent-row-${agent.name}'),
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: Row(
-          children: [
-            RymeshTheme.agentGlyph(c, agent.name, size: 40),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          agent.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(c).textTheme.titleMedium
-                              ?.copyWith(fontSize: 15, height: 20 / 15),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 72),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              RymeshTheme.agentGlyph(c, agent.name, size: 56),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            agent.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(c).textTheme.titleMedium?.copyWith(
+                              fontSize: 17,
+                              height: 24 / 17,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
-                      ),
-                      if (last != null)
-                        Text(
-                          relativeTime(c, last.updatedAt),
-                          style: Theme.of(c).textTheme.bodySmall
-                              ?.copyWith(color: colors.onSurfaceVariant),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    last == null
-                        ? S.chat(c, '开始新对话')
-                        : (last.title.isEmpty ? S.of(c, 'new') : last.title),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(c).textTheme.bodyMedium?.copyWith(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 13,
-                      height: 18 / 13,
+                        if (last != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            relativeTime(c, last.updatedAt),
+                            style: Theme.of(c).textTheme.bodySmall?.copyWith(
+                              fontSize: 13,
+                              height: 18 / 13,
+                              color: colors.onSurfaceVariant,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    Text(
+                      last == null
+                          ? S.chat(c, '开始新对话')
+                          : (last.title.isEmpty ? S.of(c, 'new') : last.title),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(c).textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 15,
+                        height: 20 / 15,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -829,51 +828,86 @@ class _SessionRow extends StatelessWidget {
     final x = session;
     return InkWell(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        child: Row(
-          children: [
-            RymeshTheme.agentGlyph(c, x.agent, size: 40),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          x.title.isEmpty ? S.of(c, 'new') : x.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(c).textTheme.titleMedium
-                              ?.copyWith(fontSize: 15, height: 20 / 15),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 72),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              RymeshTheme.agentGlyph(c, x.agent, size: 56),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            x.title.isEmpty ? S.of(c, 'new') : x.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(c).textTheme.titleMedium?.copyWith(
+                              fontSize: 17,
+                              height: 24 / 17,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _relative(c, x.updatedAt),
+                          style: Theme.of(c).textTheme.bodySmall?.copyWith(
+                            fontSize: 13,
+                            height: 18 / 13,
+                            color: colors.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _basename(x.cwd),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(c).textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 15,
+                        height: 20 / 15,
+                        fontWeight: FontWeight.w400,
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _relative(c, x.updatedAt),
-                        style: Theme.of(c).textTheme.bodySmall
-                            ?.copyWith(color: colors.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    _basename(x.cwd),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(c).textTheme.bodyMedium
-                        ?.copyWith(color: colors.onSurfaceVariant),
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
+  }
+}
+
+class _KeepAlivePage extends StatefulWidget {
+  const _KeepAlivePage({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeepAlivePage> createState() => _KeepAlivePageState();
+}
+
+class _KeepAlivePageState extends State<_KeepAlivePage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

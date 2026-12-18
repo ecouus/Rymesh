@@ -33,10 +33,15 @@ dependencies:
   http: ^1.2.2
   shared_preferences: ^2.3.2
   flutter_markdown_plus: ^1.0.3
+  markdown: ^7.4.0
   flutter_localizations:
     sdk: flutter
   material_ui: ^1.14.0
-  xterm: ^4.0.0
+  # xterm 4.0.0 plus the upstream Android IME Enter fix.
+  xterm:
+    git:
+      url: https://github.com/TerminalStudio/xterm.dart.git
+      ref: 84355d122ef6677cce6011d3bb4bf87bb6040bab
   file_picker: ^8.3.7
   mobile_scanner: ^7.4.2
   flutter_svg: ^2.3.0
@@ -78,6 +83,7 @@ flutter:
     - assets/agents/hermes.png
     - assets/agents/pi.png
     - assets/agents/dsh.png
+    - assets/agents/agy.png
     - assets/office/office_a_day.jpg
     - assets/office/sprites/
 

@@ -24,16 +24,17 @@ func TestBuildAgentCommand(t *testing.T) {
 	if args := strings.Join(cmd.Args[1:], " "); args != "app-server" {
 		t.Fatalf("codex args = %q, want app-server", args)
 	}
-	for profile, want := range map[string][3]string{
-		"read-only":          {"read-only", "on-request", "default"},
-		"workspace-write":    {"workspace-write", "on-request", "default"},
-		"plan":               {"read-only", "on-request", "plan"},
-		"danger-full-access": {"danger-full-access", "never", "default"},
-		"workspace":          {"read-only", "on-request", "default"}, // unknown falls back
+	for profile, want := range map[string][4]string{
+		"read-only":          {"read-only", "on-request", "default", ""},
+		"workspace-write":    {"workspace-write", "on-request", "default", ""},
+		"auto-review":        {"workspace-write", "on-request", "default", "auto_review"},
+		"plan":               {"read-only", "on-request", "plan", ""},
+		"danger-full-access": {"danger-full-access", "never", "default", ""},
+		"workspace":          {"read-only", "on-request", "default", ""}, // unknown falls back
 	} {
-		sb, ap, mode := codexModes(profile)
-		if [3]string{sb, ap, mode} != want {
-			t.Fatalf("codexModes(%s) = %s %s %s", profile, sb, ap, mode)
+		sb, ap, mode, rev := codexModes(profile)
+		if [4]string{sb, ap, mode, rev} != want {
+			t.Fatalf("codexModes(%s) = %s %s %s %s", profile, sb, ap, mode, rev)
 		}
 	}
 
@@ -156,5 +157,20 @@ func TestAgentUpdateMethod(t *testing.T) {
 	}
 	if got := agentUpdateMethod("codex", ""); got != "npm" {
 		t.Errorf("missing binary method = %q, want npm", got)
+	}
+}
+
+func TestCodexReplyTokensPerSecond(t *testing.T) {
+	start := time.Now()
+	timing := codexReplyTiming{messages: 1}
+	timing.recordDelta(start, 10)
+	timing.recordDelta(start.Add(2*time.Second), 90)
+	usage := []byte(`{"outputTokens":120,"reasoningOutputTokens":20}`)
+	if got := timing.tokensPerSecond(usage); got != 45 {
+		t.Fatalf("want 45 tok/s for the sampled chunks, got %v", got)
+	}
+	timing.interrupted = true
+	if got := timing.tokensPerSecond(usage); got != 0 {
+		t.Fatalf("interrupted turn reported %v tok/s", got)
 	}
 }

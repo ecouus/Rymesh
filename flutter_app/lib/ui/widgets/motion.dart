@@ -205,11 +205,13 @@ class AnimatedCopyButton extends StatefulWidget {
     required this.text,
     this.tooltip,
     this.size = 18,
+    this.style,
   });
 
   final String text;
   final String? tooltip;
   final double size;
+  final ButtonStyle? style;
 
   @override
   State<AnimatedCopyButton> createState() => _AnimatedCopyButtonState();
@@ -233,6 +235,7 @@ class _AnimatedCopyButtonState extends State<AnimatedCopyButton> {
     return IconButton(
       tooltip: widget.tooltip,
       visualDensity: VisualDensity.compact,
+      style: widget.style,
       onPressed: _copy,
       icon: AnimatedSwitcher(
         duration: const Duration(milliseconds: 220),

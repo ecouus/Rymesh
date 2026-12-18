@@ -408,6 +408,154 @@ void main() {
     expect(find.text('renamed.txt'), findsNothing);
   });
 
+  testWidgets('the chat toolbar opens the terminal on the selected node', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'terminal:mac:server': 'other-directory',
+    });
+    final create = Completer<http.Response>();
+    final output = StreamController<List<int>>();
+    final cwd = <String>[];
+    final inputs = <String>[];
+    final api = RymeshApi(
+      'http://console.test',
+      client: MockClient.streaming((request, body) async {
+        final path = request.url.path;
+        if (path == '/n/mac/api/terminals') {
+          final json = jsonDecode(await body.bytesToString()) as Json;
+          cwd.add(json['cwd'] as String);
+          return _streamed(await create.future);
+        }
+        if (path == '/n/mac/api/terminals/new/input') {
+          final json = jsonDecode(await body.bytesToString()) as Json;
+          inputs.add(json['data'] as String);
+        }
+        if (path == '/n/mac/api/terminals/new/stream') {
+          return http.StreamedResponse(output.stream, 200);
+        }
+        return _streamed(_json({}));
+      }),
+    );
+    addTearDown(api.close);
+    addTearDown(() => unawaited(output.close()));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatScreen.draft(
+          api: api,
+          agent: 'codex',
+          cwd: '~',
+          node: 'mac',
+          profile: 'read-only',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-terminal-button')));
+    await tester.pumpAndSettle();
+    expect(find.byType(TerminalScreen), findsOneWidget);
+    expect(cwd, ['']);
+
+    await tester.tap(find.text('Esc'));
+    await tester.pump();
+    expect(inputs, isEmpty);
+    create.complete(_json({'id': 'new', 'cwd': '/Users/dev'}));
+    await tester.pumpAndSettle();
+    expect(inputs, [String.fromCharCode(27)]);
+    expect(find.text('/Users/dev'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'ending the terminal sends DELETE even while the output stream is opening',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final stream = Completer<http.StreamedResponse>();
+      final firstClose = Completer<http.Response>();
+      var closeRequests = 0;
+      final api = RymeshApi(
+        'http://console.test',
+        client: MockClient.streaming((request, _) async {
+          switch ((request.method, request.url.path)) {
+            case ('POST', '/api/terminals'):
+              return _streamed(_json({'id': 'term-1', 'cwd': '/work'}));
+            case ('GET', '/api/terminals/term-1/stream'):
+              return stream.future;
+            case ('DELETE', '/api/terminals/term-1'):
+              closeRequests++;
+              return _streamed(
+                closeRequests == 1
+                    ? await firstClose.future
+                    : _json({'ok': true}),
+              );
+            default:
+              return _streamed(_json({}));
+          }
+        }),
+      );
+      addTearDown(api.close);
+      addTearDown(() {
+        if (!stream.isCompleted) stream.complete(_streamed(_json({}, 404)));
+        if (!firstClose.isCompleted) firstClose.complete(_json({'ok': true}));
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => TerminalScreen(
+                      api: api,
+                      node: 'local',
+                      cwd: '/work',
+                      sessionId: 's1',
+                    ),
+                  ),
+                ),
+                child: const Text('Open terminal'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open terminal'));
+      await tester.pumpAndSettle();
+      final end = find.byKey(const Key('end-terminal-button'));
+      await tester.tap(end);
+      await tester.pump();
+      expect(closeRequests, 1);
+      expect(
+        find.descendant(
+          of: end,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+
+      firstClose.complete(_json({'error': 'Connection unavailable'}, 503));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Connection unavailable'), findsOneWidget);
+      expect(
+        (await SharedPreferences.getInstance()).getString('terminal:local:s1'),
+        'term-1',
+      );
+
+      await tester.tap(end);
+      await tester.pumpAndSettle();
+      expect(closeRequests, 2);
+      expect(find.text('Open terminal'), findsOneWidget);
+      expect(
+        (await SharedPreferences.getInstance()).getString('terminal:local:s1'),
+        isNull,
+      );
+      stream.complete(_streamed(_json({}, 404)));
+      await tester.pump();
+    },
+  );
+
   testWidgets('TerminalScreen streams output once and supports key row', (
     tester,
   ) async {
@@ -436,15 +584,9 @@ void main() {
         if (req.url.path == '/api/terminals/term-1/input') {
           final body = jsonDecode(await bodyStream.bytesToString()) as Map;
           inputs.add(body['data'].toString());
-          return http.StreamedResponse(
-            Stream.value(utf8.encode('{"ok":true}')),
-            200,
-          );
+          return _streamed(_json({'ok': true}));
         }
-        return http.StreamedResponse(
-          Stream.value(utf8.encode('{"ok":true}')),
-          200,
-        );
+        return _streamed(_json({'ok': true}));
       }),
     );
     addTearDown(api.close);
@@ -473,6 +615,17 @@ void main() {
     // Must not reconnect the SSE stream on every output frame.
     expect(streamRequests, 1);
 
+    tester.testTextInput.enterText('echo working');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.newline);
+    await tester.pump();
+    expect(inputs, ['echo working', String.fromCharCode(13)]);
+
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(inputs.last, String.fromCharCode(13));
+    expect(inputs, hasLength(3));
+
     // Key row: Esc and Fn toggle.
     await tester.tap(find.text('Esc'));
     await tester.pump();
@@ -483,3 +636,10 @@ void main() {
     expect(find.text('F1'), findsOneWidget);
   });
 }
+
+http.StreamedResponse _streamed(http.Response response) =>
+    http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+    );

@@ -32,9 +32,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
   StreamSubscription<Map<String, dynamic>>? subscription;
   Timer? reconnectTimer;
   String? id;
+  String? _openedCwd;
   int _offset = 0;
   String _sendQueue = '';
   bool _sending = false;
+  bool _reopening = false;
+  bool _ending = false;
+  bool _reconnectAfterEndFailure = false;
   bool ended = false, ctrl = false, alt = false, fn = false;
 
   String get prefKey => 'terminal:${widget.node}:${widget.sessionId}';
@@ -42,15 +46,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void initState() {
     super.initState();
-    terminal.onOutput = (data) {
-      if (ended) {
-        _reopen();
-        return;
-      }
-      _send(_mods(data));
-    };
+    terminal.onOutput = (data) => _send(_mods(data));
     terminal.onResize = (w, h, _, _) {
-      if (id != null && !ended && w > 0 && h > 0) {
+      if (id != null && !ended && !_ending && w > 0 && h > 0) {
         widget.api
             .terminalResize(id!, w, h, node: widget.node)
             .catchError((_) {});
@@ -61,9 +59,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Future<void> _attach() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     final saved = prefs.getString(prefKey);
     if (saved != null && saved.isNotEmpty) {
-      id = saved;
       final existing = await widget.api
           .terminalResize(
             saved,
@@ -76,35 +74,45 @@ class _TerminalScreenState extends State<TerminalScreen> {
       if (!mounted) return;
       if (existing) {
         _offset = 0;
-        ended = false;
+        setState(() {
+          id = saved;
+          ended = false;
+        });
         _stream(saved);
+        unawaited(_flushInput());
         return;
       }
       await prefs.remove(prefKey);
     }
-    await _create();
+    if (mounted) await _create();
   }
 
   Future<void> _create() async {
     try {
+      final cwd = widget.cwd.trim();
       final result = await widget.api.createTerminal(
-        widget.cwd,
+        cwd == '~' ? '' : cwd,
         terminal.viewWidth > 0 ? terminal.viewWidth : 80,
         terminal.viewHeight > 0 ? terminal.viewHeight : 24,
         node: widget.node,
       );
       if (!mounted) return;
-      id = result['id'] as String;
-      _offset = 0;
-      ended = false;
+      final terminalId = result['id'] as String;
+      setState(() {
+        id = terminalId;
+        _openedCwd = result['cwd'] as String?;
+        _offset = 0;
+        ended = false;
+      });
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(prefKey, id!);
-      if (!mounted) return;
-      _stream(id!);
-      setState(() {});
+      await prefs.setString(prefKey, terminalId);
+      if (!mounted || id != terminalId) return;
+      _stream(terminalId);
+      unawaited(_flushInput());
     } catch (e) {
       if (!mounted) return;
       ended = true;
+      _sendQueue = '';
       terminal.write(
         '\r\n\x1b[31m${S.chat(context, '无法打开终端：%s', '$e')}\x1b[0m\r\n',
       );
@@ -113,18 +121,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _reopen() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(prefKey);
-    await subscription?.cancel();
-    subscription = null;
+    if (_reopening || !mounted) return;
+    _reopening = true;
     id = null;
-    terminal.write('\r\n');
-    await _create();
+    ended = false;
+    _sendQueue = '';
+    reconnectTimer?.cancel();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(prefKey);
+      _cancelOutput();
+      if (!mounted) return;
+      terminal.write('\r\n');
+      await _create();
+    } finally {
+      _reopening = false;
+    }
   }
 
   void _stream(String terminalId) {
     reconnectTimer?.cancel();
-    subscription?.cancel();
+    _cancelOutput();
     subscription = widget.api
         .terminalOutput(terminalId, after: _offset, node: widget.node)
         .listen(
@@ -153,11 +170,26 @@ class _TerminalScreenState extends State<TerminalScreen> {
         );
   }
 
+  void _cancelOutput() {
+    final output = subscription;
+    subscription = null;
+    // An in-flight HTTP error can surface through the cancellation future.
+    unawaited(output?.cancel().catchError((_) {}));
+  }
+
   void _scheduleReconnect(String terminalId) {
     if (!mounted || ended || id != terminalId) return;
+    if (_ending) {
+      _reconnectAfterEndFailure = true;
+      return;
+    }
     reconnectTimer?.cancel();
     reconnectTimer = Timer(const Duration(milliseconds: 1200), () async {
       if (!mounted || ended || id != terminalId) return;
+      if (_ending) {
+        _reconnectAfterEndFailure = true;
+        return;
+      }
       final alive = await widget.api
           .terminalResize(
             terminalId,
@@ -168,6 +200,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
           .then((_) => true)
           .catchError((_) => false);
       if (!mounted || ended || id != terminalId) return;
+      if (_ending) {
+        _reconnectAfterEndFailure = true;
+        return;
+      }
       if (alive) {
         _stream(terminalId);
       } else {
@@ -207,19 +243,37 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _send(String text) async {
+    if (_ending) return;
+    if (ended) {
+      await _reopen();
+      return;
+    }
     _sendQueue += text;
-    if (_sending || _sendQueue.isEmpty || id == null) return;
+    await _flushInput();
+  }
+
+  Future<void> _flushInput() async {
+    final terminalId = id;
+    if (_sending || _sendQueue.isEmpty || terminalId == null || ended) return;
     _sending = true;
     try {
-      while (_sendQueue.isNotEmpty && id != null && mounted) {
+      while (_sendQueue.isNotEmpty &&
+          id == terminalId &&
+          !ended &&
+          !_ending &&
+          mounted) {
         final chunk = _sendQueue;
         _sendQueue = '';
-        await widget.api.terminalInput(id!, chunk, node: widget.node);
+        await widget.api.terminalInput(terminalId, chunk, node: widget.node);
       }
     } catch (_) {
-      if (mounted) setState(() => ended = true);
+      if (mounted && id == terminalId) {
+        _sendQueue = '';
+        setState(() => ended = true);
+      }
     } finally {
       _sending = false;
+      if (mounted && id != terminalId) unawaited(_flushInput());
     }
   }
 
@@ -240,17 +294,47 @@ class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _end() async {
+    if (_ending || (id == null && !ended)) return;
     final terminalId = id;
+    setState(() => _ending = true);
+    _reconnectAfterEndFailure = reconnectTimer?.isActive ?? false;
     reconnectTimer?.cancel();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(prefKey);
-    await subscription?.cancel();
-    if (terminalId != null) {
-      await widget.api
-          .endTerminal(terminalId, node: widget.node)
-          .catchError((_) {});
+    try {
+      // Canceling an SSE subscription can wait for its HTTP response headers.
+      // Send the close request before tearing down the local stream.
+      if (terminalId != null) {
+        await widget.api
+            .endTerminal(terminalId, node: widget.node)
+            .timeout(const Duration(seconds: 8));
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _ending = false);
+      if (_reconnectAfterEndFailure && terminalId != null) {
+        _scheduleReconnect(terminalId);
+      }
+      unawaited(_flushInput());
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            S.chat(
+              context,
+              '无法结束终端：%s',
+              error is TimeoutException ? S.chat(context, '连接超时') : '$error',
+            ),
+          ),
+        ),
+      );
+      return;
     }
-    if (mounted) Navigator.pop(context);
+    id = null;
+    _sendQueue = '';
+    _cancelOutput();
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(prefKey) == terminalId) await prefs.remove(prefKey);
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context);
+    }
   }
 
   void _key(String key) {
@@ -341,8 +425,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
           HeaderButton(
             key: const Key('end-terminal-button'),
             tooltip: S.chat(c, '结束终端'),
-            onPressed: _end,
-            icon: const Icon(Icons.stop_circle_outlined),
+            onPressed: _ending || (id == null && !ended) ? null : _end,
+            icon: _ending
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.stop_circle_outlined),
           ),
           const SizedBox(width: 8),
         ],
@@ -354,7 +443,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                widget.cwd,
+                _openedCwd ?? widget.cwd,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(c).textTheme.bodySmall
@@ -429,7 +518,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void dispose() {
     reconnectTimer?.cancel();
-    subscription?.cancel();
+    _cancelOutput();
     controller.dispose();
     super.dispose();
   }

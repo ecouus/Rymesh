@@ -76,15 +76,17 @@ void main() {
           'usage': {'input_tokens': 10},
         }),
         ev(12, 'notice', {'text': '任务结束：完成'}),
-        ev(13, 'status'),
+        ev(13, 'status', {'status': 'failed'}),
         ev(14, 'permission_result', {'permission_id': 'p'}),
+        ev(15, 'status', {'status': 'completed'}),
       ]).single;
       expect(turn.user?.seq, 1);
       expect(turn.attention.map((e) => e.seq), [7]);
       expect(turn.steps.map((e) => e.seq), [2, 3, 4]);
       expect(turn.steps.last.payload['output'], 'contents');
       expect(turn.steps.last.payload['status'], 'completed');
-      expect(turn.answer.map((e) => e.seq), [8, 11, 13]);
+      expect(turn.answer.map((e) => e.seq), [8, 13]);
+      expect(turn.replyUsage, {'input_tokens': 10});
     },
   );
 

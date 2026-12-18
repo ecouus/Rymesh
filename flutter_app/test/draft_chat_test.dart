@@ -65,6 +65,7 @@ void main() {
     expect(requests.where((r) => r.startsWith('POST ')), isEmpty);
 
     await tester.enterText(find.byKey(const Key('composer-field')), 'hello');
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('send-button')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(requests.where((r) => r == 'POST /api/sessions'), hasLength(1));

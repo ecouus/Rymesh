@@ -20,9 +20,16 @@ func SlashCommand(text string) (name, arg string, ok bool) {
 // CodexCommands are the Codex CLI commands the console implements.
 var CodexCommands = []CommandInfo{
 	{Name: "model", Description: "选择模型和推理强度", Args: "[模型] [强度]"},
+	{Name: "mode", Description: "切换工作模式（只读/写入/计划/全权限）", Args: "[read-only|workspace-write|plan|danger-full-access]"},
+	{Name: "permissions", Description: "切换权限模式", Args: "[模式]"},
+	{Name: "plan", Description: "切换到计划模式"},
 	{Name: "effort", Description: "设置推理强度", Args: "<low|medium|high|xhigh|max|ultra>"},
+	{Name: "mcp", Description: "查看已配置的 MCP 服务器"},
+	{Name: "skills", Description: "查看已安装的 Skills"},
+	{Name: "diff", Description: "查看当前目录的 git 改动"},
 	{Name: "compact", Description: "压缩对话上下文，节省上下文窗口"},
 	{Name: "review", Description: "审查当前未提交的改动（可附加说明）", Args: "[说明]"},
+	{Name: "init", Description: "生成或更新当前项目的 AGENTS.md"},
 	{Name: "status", Description: "显示当前会话的模型、权限与目录"},
 	{Name: "new", Description: "开始新的对话"},
 	{Name: "clear", Description: "开始新的对话（清空上下文）"},

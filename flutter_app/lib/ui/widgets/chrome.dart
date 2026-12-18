@@ -185,10 +185,3 @@ class _DoodlePainter extends CustomPainter {
   @override
   bool shouldRepaint(_DoodlePainter old) => old.color != color;
 }
-
-String clockOf(String ts) {
-  final t = DateTime.tryParse(ts)?.toLocal();
-  if (t == null) return '';
-  String two(int v) => v.toString().padLeft(2, '0');
-  return '${two(t.hour)}:${two(t.minute)}';
-}

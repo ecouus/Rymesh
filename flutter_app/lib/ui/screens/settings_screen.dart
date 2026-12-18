@@ -40,13 +40,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? failure;
   String? _checkingUpdateAgent;
   String? _checkedSuccessAgent;
+  String _loadedNode = '';
   RymeshApi get api => widget.state.api!;
   String t(String key) => S.of(context, key);
 
   @override
   void initState() {
     super.initState();
+    _loadedNode = widget.state.node;
+    widget.state.addListener(_onAppStateChanged);
     load();
+  }
+
+  void _onAppStateChanged() {
+    if (!mounted) return;
+    if (widget.state.node != _loadedNode) {
+      _loadedNode = widget.state.node;
+      load();
+    }
   }
 
   Future<void> load() async {
@@ -1016,6 +1027,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    widget.state.removeListener(_onAppStateChanged);
     changes.dispose();
     super.dispose();
   }
@@ -1354,6 +1366,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(0, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     shape: const StadiumBorder(),
                   ),
                 ),
@@ -1374,12 +1387,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   }),
                   icon: const Icon(Icons.restart_alt, size: 17),
                   label: Text(
-                    t('restartAgent'),
+                    Localizations.localeOf(context).languageCode == 'en'
+                        ? 'Restart'
+                        : '重启',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(0, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     shape: const StadiumBorder(),
                   ),
                 ),
@@ -1575,10 +1591,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ),
-        FilledButton.icon(
-          onPressed: addDevice,
-          icon: const Icon(Icons.add),
-          label: Text(t('addServer')),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: addDevice,
+                icon: const Icon(Icons.add, size: 18),
+                label: Text(
+                  t('addServer'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            if (devices.any((d) => d['transport'] == 'ssh')) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  key: const Key('upgrade-all-devices'),
+                  onPressed: () => report(upgradeAllDevices),
+                  icon: const Icon(Icons.system_update_alt, size: 18),
+                  label: Text(
+                    Localizations.localeOf(context).languageCode == 'en'
+                        ? 'Upgrade all'
+                        : '一键更新全部',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
         if (hosts.isNotEmpty)
           ExpansionTile(
@@ -1697,31 +1740,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   : '~',
             );
             if (v != null) {
+              final trimmed = v.trim();
+              final normalized = (trimmed == '~' || trimmed == '～')
+                  ? ''
+                  : trimmed.replaceFirst('～/', '~/');
               await report(() async {
                 await api.updateSettings({
-                  'default_cwd': v,
-                }, node: widget.state.node);
-                await load();
-              });
-            }
-          },
-        ),
-        ListTile(
-          title: Text(t('concurrency')),
-          subtitle: Text(cfg['max_concurrent']?.toString() ?? '4'),
-          onTap: () async {
-            final v = await ask(
-              t('concurrency'),
-              initial: cfg['max_concurrent']?.toString() ?? '4',
-            );
-            if (v != null) {
-              await report(() async {
-                final maximum = int.tryParse(v);
-                if (maximum == null || maximum < 1 || maximum > 32) {
-                  throw FormatException(t('invalidConcurrency'));
-                }
-                await api.updateSettings({
-                  'max_concurrent': maximum,
+                  'default_cwd': normalized,
                 }, node: widget.state.node);
                 await load();
               });
@@ -1740,7 +1765,109 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ],
   ];
 
+  Future<void> upgradeAllDevices() async {
+    final sshDevices = devices
+        .where((d) => d['transport'] == 'ssh')
+        .toList();
+    if (sshDevices.isEmpty || !mounted) return;
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final names = sshDevices.map((d) => d['name'].toString()).join('、');
+    final title = isEn ? 'Upgrade all devices' : '一键更新所有设备';
+    final detail = isEn
+        ? 'Upgrade ${sshDevices.length} remote server node(s): $names?'
+        : '将依次升级以下 ${sshDevices.length} 台远端服务器节点：\n$names';
+    if (!await confirm(title, detail) || !mounted) return;
+
+    final controller = StreamController<List<String>>.broadcast();
+    final log = <String>[];
+    var done = false;
+
+    void emit(String line) {
+      log.add(line);
+      if (!controller.isClosed) controller.add(List.of(log));
+    }
+
+    unawaited(() async {
+      var ok = 0;
+      var fail = 0;
+      for (var i = 0; i < sshDevices.length; i++) {
+        final d = sshDevices[i];
+        final id = d['id'].toString();
+        final name = d['name'].toString();
+        emit('[${i + 1}/${sshDevices.length}] $name — ${t('deployStarting')}');
+        try {
+          await for (final event in api.deployDevice(id)) {
+            if (event['event'] == 'done') {
+              emit('✓ $name — ${t('deployDone')}');
+            } else {
+              final txt = tr((event['text'] ?? event['error'] ?? '').toString());
+              if (txt.isNotEmpty) emit('  $txt');
+            }
+          }
+          ok++;
+        } catch (e) {
+          fail++;
+          emit('✗ $name — ${errorText(e)}');
+        }
+      }
+      emit(
+        isEn
+            ? '\nFinished: $ok succeeded, $fail failed.'
+            : '\n全部完成：成功 $ok 台，失败 $fail 台。',
+      );
+      done = true;
+      if (!controller.isClosed) {
+        controller.add(List.of(log));
+        await controller.close();
+      }
+    }());
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StreamBuilder<List<String>>(
+        stream: controller.stream,
+        initialData: log,
+        builder: (context, snapshot) {
+          final running = !done;
+          final lines = snapshot.data ?? const <String>[];
+          return PopScope(
+            canPop: !running,
+            child: AlertDialog(
+              title: Text(title),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (running)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: LinearProgressIndicator(),
+                    ),
+                  SelectableText(
+                    lines.join('\n'),
+                    style: const TextStyle(fontSize: 13, height: 1.45),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: running ? null : () => Navigator.pop(ctx),
+                  child: Text(t('close')),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (mounted) await load();
+  }
+
   List<Widget> serviceInfo(Json cfg) {
+    final colors = Theme.of(context).colorScheme;
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
     final status = settings['status'] as Map? ?? {};
     final counts = settings['counts'] as Map? ?? {};
     final start = DateTime.tryParse(settings['started_at']?.toString() ?? '');
@@ -1748,36 +1875,213 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final address = (cfg['easytier_ip'] as String?)?.isNotEmpty == true
         ? cfg['easytier_ip'] as String
         : api.baseUrl.host;
+    final accessUri = Uri(
+      scheme: 'http',
+      host: address,
+      port: cfg['port'] as int? ?? api.baseUrl.port,
+    ).toString();
+    final version = settings['version']?.toString() ?? '—';
+    final activeNodeId = widget.state.node;
+    final activeDevice = devices
+        .where((d) => d['id']?.toString() == activeNodeId)
+        .firstOrNull;
+    final nodeLabel = activeNodeId == 'local'
+        ? S.of(context, 'thisConsole')
+        : (activeDevice?['name']?.toString() ?? activeNodeId);
+    final uptimeStr = (uptime != null && !uptime.isNegative)
+        ? '${uptime.inHours}:${(uptime.inMinutes % 60).toString().padLeft(2, '0')}'
+        : null;
+
+    String buildDiagnostics() => [
+      'Rymesh $version',
+      'Node: $nodeLabel ($activeNodeId)',
+      'Address: $accessUri',
+      if (uptimeStr != null) 'Uptime: $uptimeStr',
+      if (start != null) 'Started: ${start.toLocal()}',
+      if ((cfg['bind_addrs'] as List?)?.isNotEmpty ?? false)
+        'Bind: ${(cfg['bind_addrs'] as List).join(', ')}',
+      if (status['pid'] != null) 'PID: ${status['pid']}',
+      if (status['service'] != null) 'Service: ${status['service']}',
+      if (status['unit'] != null) 'Unit: ${status['unit']}',
+      if (cfg['data_dir'] != null) 'DataDir: ${cfg['data_dir']}',
+      if (cfg['db_path'] != null) 'DB: ${cfg['db_path']}',
+      if (cfg['log_dir'] != null) 'LogDir: ${cfg['log_dir']}',
+    ].join('\n');
+
+    final div = Divider(
+      height: 0.5,
+      indent: 16,
+      endIndent: 16,
+      color: colors.outlineVariant.withValues(alpha: 0.5),
+    );
+
     return [
-      _info(
-        t('accessAddress'),
-        Uri(
-          scheme: 'http',
-          host: address,
-          port: cfg['port'] as int? ?? api.baseUrl.port,
-        ),
-      ),
-      _info(t('version'), settings['version']),
-      if (uptime != null && !uptime.isNegative)
-        _info(
-          t('uptime'),
-          '${uptime.inHours}:${(uptime.inMinutes % 60).toString().padLeft(2, '0')}',
-        ),
-      ExpansionTile(
-        title: Text(t('runtimeInfo')),
+      GroupCard(
+        margin: EdgeInsets.zero,
         children: [
-          _info(t('startedAt'), start?.toLocal()),
-          _info(t('binding'), (cfg['bind_addrs'] as List?)?.join(' · ')),
-          _info('PID', status['pid']),
-          _info(t('serviceInfo'), status['service']),
-          _info(t('unit'), status['unit']),
-          _info(t('bootId'), status['boot_id']),
-          _info(t('dataDir'), cfg['data_dir']),
-          _info(t('database'), cfg['db_path']),
-          _info(t('logDir'), cfg['log_dir']),
-          _info(t('allowedRoots'), (cfg['allowed_roots'] as List?)?.join('\n')),
-          for (final entry in counts.entries)
-            _info(S.status(context, entry.key.toString()), entry.value),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: colors.outlineVariant.withValues(alpha: 0.6),
+                      width: 0.8,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.06),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: const Text(
+                    '>_',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      color: Color(0xFF171718),
+                      letterSpacing: -1,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Rymesh',
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.primaryContainer,
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              version,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.dns_outlined,
+                            size: 14,
+                            color: colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              isEn ? 'Node: $nodeLabel' : '当前节点：$nodeLabel',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      GroupCard(
+        margin: EdgeInsets.zero,
+        children: [
+          _info(t('accessAddress'), accessUri),
+          div,
+          _info(t('version'), version),
+          if (uptimeStr != null) ...[
+            div,
+            _info(t('uptime'), uptimeStr),
+          ],
+        ],
+      ),
+      const SizedBox(height: 4),
+      GroupCard(
+        margin: EdgeInsets.zero,
+        children: [
+          ExpansionTile(
+            title: Text(t('runtimeInfo')),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: buildDiagnostics()),
+                      );
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              isEn
+                                  ? 'Diagnostics copied'
+                                  : '已复制节点运行诊断信息',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.copy_all_outlined, size: 17),
+                    label: Text(isEn ? 'Copy diagnostics' : '一键复制诊断信息'),
+                  ),
+                ),
+              ),
+              _info(t('startedAt'), start?.toLocal()),
+              _info(t('binding'), (cfg['bind_addrs'] as List?)?.join(' · ')),
+              _info('PID', status['pid']),
+              _info(t('serviceInfo'), status['service']),
+              _info(t('unit'), status['unit']),
+              _info(t('bootId'), status['boot_id']),
+              _info(t('dataDir'), cfg['data_dir']),
+              _info(t('database'), cfg['db_path']),
+              _info(t('logDir'), cfg['log_dir']),
+              _info(
+                t('allowedRoots'),
+                (cfg['allowed_roots'] as List?)?.join('\n'),
+              ),
+              for (final entry in counts.entries)
+                _info(S.status(context, entry.key.toString()), entry.value),
+            ],
+          ),
         ],
       ),
     ];

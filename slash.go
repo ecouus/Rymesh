@@ -1,10 +1,13 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"strings"
+	"time"
 
 	"rymesh/internal/agent"
 	"rymesh/internal/store"
@@ -147,6 +150,85 @@ func (s *Server) handleLocalCommand(w http.ResponseWriter, sess *store.Session, 
 		}
 		reply(fmt.Sprintf("对话已重命名为：%s", title))
 		return true
+	case "mcp":
+		if sess.Agent == "claude" {
+			return false
+		}
+		info, ok := s.agents.Get(sess.Agent)
+		if !ok {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		details := agent.InspectAgentDetails(ctx, sess.Cwd, info)
+		if len(details.MCP) == 0 {
+			reply("未检测到 MCP 服务")
+			return true
+		}
+		var lines []string
+		for _, m := range details.MCP {
+			if m.Detail != "" {
+				lines = append(lines, fmt.Sprintf("- **%s**：%s", m.Name, m.Detail))
+			} else {
+				lines = append(lines, fmt.Sprintf("- **%s**", m.Name))
+			}
+		}
+		reply(strings.Join(lines, "\n"))
+		return true
+	case "skills":
+		info, ok := s.agents.Get(sess.Agent)
+		if !ok {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		details := agent.InspectAgentDetails(ctx, sess.Cwd, info)
+		if len(details.Skills) == 0 {
+			reply("未检测到已安装的 Skill")
+			return true
+		}
+		var lines []string
+		for _, sk := range details.Skills {
+			if sk.Description != "" {
+				lines = append(lines, fmt.Sprintf("- **%s**：%s", sk.Name, sk.Description))
+			} else {
+				lines = append(lines, fmt.Sprintf("- **%s**", sk.Name))
+			}
+		}
+		reply(strings.Join(lines, "\n"))
+		return true
+	case "diff":
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", "status", "-s")
+		cmd.Dir = sess.Cwd
+		stOut, err := cmd.CombinedOutput()
+		if err != nil {
+			reply("当前目录不是 Git 仓库或无法读取改动。")
+			return true
+		}
+		diffCmd := exec.CommandContext(ctx, "git", "diff", "--stat")
+		diffCmd.Dir = sess.Cwd
+		diffOut, _ := diffCmd.CombinedOutput()
+		combined := strings.TrimSpace(string(stOut))
+		if d := strings.TrimSpace(string(diffOut)); d != "" {
+			if combined != "" {
+				combined += "\n\n" + d
+			} else {
+				combined = d
+			}
+		}
+		if combined == "" {
+			reply("当前工作区干净，没有未提交的改动。")
+			return true
+		}
+		reply("```\n" + combined + "\n```")
+		return true
+	case "mode", "permissions", "plan":
+		if sess.Agent == "codex" {
+			reply("请在客户端中直接切换模式（可选：read-only、workspace-write、plan、danger-full-access）。")
+			return true
+		}
 	}
 	if sess.Agent == "codex" {
 		for _, c := range agent.CodexCommands {

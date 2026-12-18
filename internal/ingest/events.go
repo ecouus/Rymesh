@@ -879,7 +879,7 @@ func normalizeCodexRPC(method string, params map[string]any) []normEvent {
 		u, _ := params["usage"].(map[string]any)
 		return []normEvent{{Kind: "usage", Payload: map[string]any{"agent": "codex", "usage": map[string]any{
 			"input_tokens": u["inputTokens"], "cached_input_tokens": u["cachedInputTokens"],
-			"output_tokens": u["outputTokens"]}}}}
+			"output_tokens": u["outputTokens"], "tokens_per_second": params["tokens_per_second"]}}}}
 	case "turn/completed":
 		turn, _ := params["turn"].(map[string]any)
 		if e, _ := turn["error"].(map[string]any); e != nil && util.Str(e["message"]) != "" {
@@ -924,7 +924,7 @@ func normalizeACP(raw any) []normEvent {
 		u, _ := p["usage"].(map[string]any)
 		return []normEvent{{Kind: "usage", Payload: map[string]any{"agent": "hermes", "usage": map[string]any{
 			"input_tokens": u["inputTokens"], "cached_input_tokens": u["cachedReadTokens"],
-			"output_tokens": u["outputTokens"]}}}}
+			"output_tokens": u["outputTokens"], "context_tokens": u["contextTokens"]}}}}
 	}
 	return nil // "commands": kept as metadata (applyNativeState)
 }
@@ -993,11 +993,13 @@ func normalizeClaude(raw any) []normEvent {
 		msg, _ := m["message"].(map[string]any)
 		content, _ := msg["content"].([]any)
 		var out []normEvent
+		hasReply := false
 		for _, c := range content {
 			block, _ := c.(map[string]any)
 			switch util.Str(block["type"]) {
 			case "text":
 				if txt := util.Str(block["text"]); txt != "" {
+					hasReply = true
 					out = append(out, normEvent{Kind: "assistant", Payload: map[string]any{"text": txt}})
 				}
 			case "thinking":
@@ -1008,6 +1010,16 @@ func normalizeClaude(raw any) []normEvent {
 				out = append(out, normEvent{Kind: "tool", Payload: map[string]any{
 					"id": util.Str(block["id"]), "name": util.Str(block["name"]),
 					"input": block["input"], "status": "running",
+				}})
+			}
+		}
+		if hasReply {
+			usage, _ := msg["usage"].(map[string]any)
+			if input, ok := util.Number(usage["input_tokens"]); ok && input >= 0 {
+				read, _ := util.Number(usage["cache_read_input_tokens"])
+				written, _ := util.Number(usage["cache_creation_input_tokens"])
+				out = append(out, normEvent{Kind: "usage", Payload: map[string]any{
+					"usage": map[string]any{"context_tokens": input + read + written},
 				}})
 			}
 		}

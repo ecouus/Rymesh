@@ -14,6 +14,7 @@ type AgentProfile struct {
 var CodexProfiles = []AgentProfile{
 	{ID: "read-only", Label: "只读", Detail: "可读取文件；写入或联网等操作逐次请求批准"},
 	{ID: "workspace-write", Label: "自动", Detail: "可在工作目录内读写；超出范围的操作请求批准"},
+	{ID: "auto-review", Label: "自动审查", Detail: "常规操作由 Codex 审查子代理自动放行，高风险操作再请求批准"},
 	{ID: "plan", Label: "计划模式", Detail: "只读探索并提问澄清，产出计划后再决定是否执行"},
 	{ID: "danger-full-access", Label: "危险：完全访问", Detail: "关闭沙箱且不再请求批准，可读写整台机器", Dangerous: true},
 }

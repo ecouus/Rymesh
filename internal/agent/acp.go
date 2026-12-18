@@ -389,6 +389,10 @@ func (c *acpSession) handleUpdate(params json.RawMessage) {
 			c.flush()
 			c.event("notice", map[string]any{"text": fmt.Sprintf("计划：%s", strings.Join(lines, "　"))})
 		}
+	case "usage_update":
+		if used, ok := util.Number(u["used"]); ok && used >= 0 {
+			c.event("usage", map[string]any{"usage": map[string]any{"contextTokens": used}})
+		}
 	case "available_commands_update":
 		// What "/" offers in the composer (ingest keeps the latest list).
 		c.event("commands", map[string]any{"commands": u["availableCommands"]})

@@ -97,6 +97,7 @@ void main() {
 
     // Switch to Office tab and verify pixel office renders and ticks cleanly.
     await tester.tap(find.byKey(const Key('nav-office')));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.byKey(const Key('office-canvas')), findsOneWidget);
 

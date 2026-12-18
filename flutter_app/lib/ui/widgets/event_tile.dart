@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/models.dart';
 import '../strings.dart';
 import '../theme.dart';
-import 'chrome.dart';
 import 'motion.dart';
 
 class EventTile extends StatelessWidget {
@@ -17,8 +16,17 @@ class EventTile extends StatelessWidget {
     this.expanded = false,
     this.pending = false,
     this.footer,
+    this.onRegenerate,
+    this.canRegenerate = true,
+    this.onReadAloud,
+    this.speaking = false,
+    this.replyUsage = const {},
   });
   final Widget? footer;
+  final VoidCallback? onRegenerate;
+  final ValueChanged<String>? onReadAloud;
+  final bool canRegenerate, speaking;
+  final Map<String, num> replyUsage;
   final ConversationEvent event;
   final Future<Object?> Function(int, String)? loadField;
   final bool expanded, pending;
@@ -146,36 +154,28 @@ class EventTile extends StatelessWidget {
               color: RymeshTheme.userSolid(context),
               borderRadius: BorderRadius.circular(RymeshTheme.bubbleRadius),
             ),
-            child: Column(
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
               children: [
-                SelectableText(
-                  text,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    height: 1.47,
-                    color: Colors.white,
+                Flexible(
+                  child: SelectableText(
+                    text,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      height: 1.47,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 2),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      clockOf(event.ts),
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0xccffffff),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    const Icon(
-                      Icons.done_all,
-                      size: 14,
-                      color: Color(0xccffffff),
-                    ),
-                  ],
+                const SizedBox(width: 5),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 2),
+                  child: Icon(
+                    Icons.done_all,
+                    size: 14,
+                    color: Color(0xccffffff),
+                  ),
                 ),
               ],
             ),
@@ -184,6 +184,14 @@ class EventTile extends StatelessWidget {
       case 'assistant':
       case 'assistant_delta':
         final streaming = event.kind == 'assistant_delta';
+        final answer = p['console'] == true ? tr(text) : text;
+        final actionStyle = IconButton.styleFrom(
+          minimumSize: const Size(38, 36),
+          padding: EdgeInsets.zero,
+          alignment: const Alignment(0, -0.45),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.standard,
+        );
         return Padding(
           padding: const EdgeInsets.only(top: 2, bottom: 6, right: 24),
           child: Align(
@@ -200,9 +208,7 @@ class EventTile extends StatelessWidget {
                 children: [
                   MarkdownBody(
                     key: ValueKey(Theme.of(context).brightness),
-                    data: streaming
-                        ? '$text▍'
-                        : (p['console'] == true ? tr(text) : text),
+                    data: streaming ? '$text▍' : answer,
                     selectable: true,
                     styleSheet: MarkdownStyleSheet(
                       p: TextStyle(
@@ -224,28 +230,43 @@ class EventTile extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      if (footer != null)
-                        Expanded(child: footer!)
-                      else
-                        const Spacer(),
-                      if (!streaming)
+                  if (!streaming) ...[
+                    Row(
+                      children: [
                         AnimatedCopyButton(
-                          text: p['console'] == true ? tr(text) : text,
+                          text: answer,
                           tooltip: tr('复制'),
-                          size: 16,
+                          size: 17,
+                          style: actionStyle,
                         ),
-                      Text(
-                        clockOf(event.ts),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
+                        if (onRegenerate != null)
+                          IconButton(
+                            key: const Key('regenerate-reply'),
+                            tooltip: tr('重新回答'),
+                            iconSize: 17,
+                            style: actionStyle,
+                            onPressed: canRegenerate ? onRegenerate : null,
+                            icon: const Icon(Icons.refresh_rounded),
+                          ),
+                        if (onReadAloud != null && answer.trim().isNotEmpty)
+                          IconButton(
+                            key: const Key('read-aloud'),
+                            tooltip: tr(speaking ? '停止朗读' : '朗读'),
+                            iconSize: 17,
+                            style: actionStyle,
+                            onPressed: () => onReadAloud!(answer),
+                            icon: Icon(
+                              speaking
+                                  ? Icons.stop_rounded
+                                  : Icons.volume_up_outlined,
+                            ),
+                          ),
+                        if (footer != null) Expanded(child: footer!),
+                      ],
+                    ),
+                    if (replyUsage.isNotEmpty)
+                      _ReplyUsageLine(usage: replyUsage),
+                  ],
                 ],
               ),
             ),
@@ -297,6 +318,7 @@ class EventTile extends StatelessWidget {
           ].join(' · '),
         );
       case 'status':
+        if (p['status'] == 'completed') return const SizedBox.shrink();
         final reason = p['reason']?.toString() ?? '';
         return meta(
           [
@@ -381,6 +403,65 @@ class EventTile extends StatelessWidget {
       default:
         return meta(_truncate(_pretty(p), 200));
     }
+  }
+}
+
+class _ReplyUsageLine extends StatelessWidget {
+  const _ReplyUsageLine({required this.usage});
+
+  final Map<String, num> usage;
+
+  String _compact(num value) {
+    final (scale, suffix) = value >= 1000000
+        ? (1000000, 'M')
+        : value >= 1000
+        ? (1000, 'K')
+        : (1, '');
+    if (scale == 1) return value.round().toString();
+    return (value / scale)
+            .toStringAsFixed(1)
+            .replaceFirst(RegExp(r'\.0$'), '') +
+        suffix;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final contextTokens = usage['context_tokens'];
+    final input = usage['input_tokens'];
+    final output = usage['output_tokens'];
+    final cached = usage['cached_input_tokens'];
+    final speed = usage['tokens_per_second'];
+    final values = [
+      if (speed != null && speed > 0) '≈${speed.toStringAsFixed(1)} tok/s',
+      if (contextTokens != null)
+        S.chat(context, '上下文 %s', _compact(contextTokens))
+      else if (input != null)
+        S.chat(context, '输入 %s', _compact(input)),
+      if (cached != null) S.chat(context, '已缓存 %s', _compact(cached)),
+      if (output != null && output > 0)
+        S.chat(context, '输出 %s', _compact(output)),
+    ];
+    if (values.isEmpty) return const SizedBox.shrink();
+    return DefaultTextStyle(
+      style: TextStyle(
+        fontSize: 12,
+        height: 1.25,
+        color: Theme.of(context).colorScheme.onSurfaceVariant
+            .withValues(alpha: 0.76),
+      ),
+      child: SingleChildScrollView(
+        key: const Key('reply-usage'),
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < values.length; i++) ...[
+              if (i != 0) const SizedBox(width: 10),
+              Text(values[i]),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 

@@ -98,8 +98,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   late Session session = widget.session;
   bool loading = true, sending = false, stopping = false;
   bool hasMoreHistory = false, loadingOlder = false;
+  bool _showScrollToBottom = false;
   int _anchorSeq = 0;
   static const Key _centerSliverKey = ValueKey('chat-center-sliver');
+  final GlobalKey _viewportKey = GlobalKey();
+  final GlobalKey _latestTurnKey = GlobalKey();
   bool get isDraft => session.id.isEmpty;
   late String draftCwd = widget.session.cwd;
   String get cwd => isDraft ? draftCwd : session.cwd;
@@ -168,11 +171,74 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _onScroll() {
+    if (scroll.hasClients) {
+      final distFromBottom =
+          scroll.position.maxScrollExtent - scroll.position.pixels;
+      final show = !isDraft && !loading && distFromBottom > 180;
+      if (show != _showScrollToBottom) {
+        setState(() => _showScrollToBottom = show);
+      }
+    }
     if (!hasMoreHistory || loadingOlder || loading || isDraft) return;
     if (scroll.hasClients &&
         scroll.position.pixels <= scroll.position.minScrollExtent + 320) {
       unawaited(_loadOlder());
     }
+  }
+
+  void _jumpToBottom() {
+    if (!scroll.hasClients) return;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
+      if (scroll.position.pixels < scroll.position.maxScrollExtent) {
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+      }
+      if (_showScrollToBottom) {
+        setState(() => _showScrollToBottom = false);
+      }
+    });
+  }
+
+  /// Auto-scrolls down while AI is replying, but stops once the latest user
+  /// prompt reaches the top of the chat viewport.
+  void _scrollForReply() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scroll.hasClients) return;
+      final viewportBox =
+          _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+      final turnBox =
+          _latestTurnKey.currentContext?.findRenderObject() as RenderBox?;
+      if (viewportBox == null ||
+          turnBox == null ||
+          !viewportBox.attached ||
+          !turnBox.attached) {
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        return;
+      }
+      const topPadding = 12.0;
+      final viewportTop = viewportBox.localToGlobal(Offset.zero).dy;
+      final turnTop = turnBox.localToGlobal(Offset.zero).dy;
+      final allowedDown = (turnTop - (viewportTop + topPadding)).clamp(
+        0.0,
+        double.infinity,
+      );
+      if (allowedDown > 0.5) {
+        final target = (scroll.position.pixels + allowedDown).clamp(
+          scroll.position.minScrollExtent,
+          scroll.position.maxScrollExtent,
+        );
+        if (target > scroll.position.pixels) {
+          scroll.jumpTo(target);
+        }
+      }
+      final distFromBottom =
+          scroll.position.maxScrollExtent - scroll.position.pixels;
+      final show = !isDraft && !loading && distFromBottom > 180;
+      if (show != _showScrollToBottom) {
+        setState(() => _showScrollToBottom = show);
+      }
+    });
   }
 
   Future<void> _loadOlder() async {
@@ -210,6 +276,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       events.clear();
       hasMoreHistory = false;
       loadingOlder = false;
+      _showScrollToBottom = false;
       _anchorSeq = 0;
       loading = true;
       failure = null;
@@ -247,6 +314,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         events.addAll(initial);
         _anchorSeq = initial.firstOrNull?.seq ?? 0;
         hasMoreHistory = page.hasMore;
+        _showScrollToBottom = false;
         loading = false;
       });
       scrollToEnd();
@@ -283,7 +351,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 );
               }
             });
-            if (follow) scrollToEnd();
+            if (event.kind == 'user') {
+              scrollToEnd();
+            } else if (follow) {
+              _scrollForReply();
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted || !scroll.hasClients) return;
+                final dist =
+                    scroll.position.maxScrollExtent - scroll.position.pixels;
+                final show = !isDraft && !loading && dist > 180;
+                if (show != _showScrollToBottom) {
+                  setState(() => _showScrollToBottom = show);
+                }
+              });
+            }
           });
     } catch (error) {
       if (mounted) {
@@ -874,12 +956,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
             Expanded(
               flex: pending.isEmpty ? 1 : 2,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: () {
-                  if (inputFocus.hasFocus) inputFocus.unfocus();
-                },
-                child: AnimatedSwitcher(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () {
+                        if (inputFocus.hasFocus) inputFocus.unfocus();
+                      },
+                      child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 180),
                   switchInCurve: Curves.easeOut,
                   switchOutCurve: Curves.easeIn,
@@ -935,7 +1020,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           final before = ti == 0
                               ? null
                               : _day(turns[ti - 1].user?.ts);
+                          final isLatestPromptTurn =
+                              ti == turns.length - 1 && turns[ti].user != null;
                           return Column(
+                            key: isLatestPromptTurn ? _latestTurnKey : null,
                             children: [
                               if (day != null && day != before)
                                 _dateChip(c, turns[ti].user!.ts),
@@ -945,6 +1033,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         }
 
                         return CustomScrollView(
+                          key: _viewportKey,
                           controller: scroll,
                           center: _centerSliverKey,
                           slivers: [
@@ -1001,6 +1090,56 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       }(),
                         ),
                 ),
+                    ),
+                  ),
+                  Positioned(
+                    bottom: 10,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: AnimatedScale(
+                        scale: _showScrollToBottom ? 1 : 0.75,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        child: AnimatedOpacity(
+                          opacity: _showScrollToBottom ? 1 : 0,
+                          duration: const Duration(milliseconds: 160),
+                          curve: Curves.easeOut,
+                          child: IgnorePointer(
+                            ignoring: !_showScrollToBottom,
+                            child: Material(
+                              color: surface,
+                              elevation: 3,
+                              shadowColor: Colors.black.withValues(alpha: 0.16),
+                              shape: CircleBorder(
+                                side: BorderSide(
+                                  color: scheme.outlineVariant.withValues(
+                                    alpha: 0.45,
+                                  ),
+                                  width: 0.8,
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: const Key('chat-scroll-to-bottom'),
+                                onTap: _jumpToBottom,
+                                child: SizedBox(
+                                  width: 36,
+                                  height: 36,
+                                  child: Icon(
+                                    Icons.keyboard_double_arrow_down_rounded,
+                                    size: 21,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             if (session.readOnly.isNotEmpty)

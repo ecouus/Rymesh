@@ -1268,19 +1268,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onPressed: _checkingUpdateAgent != null
                       ? null
                       : () => report(() => checkUpdate(name)),
-                  icon: _checkingUpdateAgent == name
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : _checkedSuccessAgent == name
-                      ? const Icon(
-                          Icons.check_circle_outline,
-                          size: 17,
-                          color: RymeshTheme.success,
-                        )
-                      : const Icon(Icons.system_update_alt, size: 17),
+                  icon: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    transitionBuilder: (child, anim) => ScaleTransition(
+                      scale: CurvedAnimation(
+                        parent: anim,
+                        curve: Curves.easeOutBack,
+                      ),
+                      child: FadeTransition(opacity: anim, child: child),
+                    ),
+                    child: _checkingUpdateAgent == name
+                        ? const SizedBox(
+                            key: ValueKey('checking'),
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : _checkedSuccessAgent == name
+                        ? const Icon(
+                            Icons.check_circle_outline,
+                            key: ValueKey('checked'),
+                            size: 17,
+                            color: RymeshTheme.success,
+                          )
+                        : const Icon(
+                            Icons.system_update_alt,
+                            key: ValueKey('idle'),
+                            size: 17,
+                          ),
+                  ),
                   label: Text(
                     _checkingUpdateAgent == name
                         ? t('checkingUpdate')

@@ -37,6 +37,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int tabIndex = 0;
   bool settingsVisited = false;
   late final PageController _pageController = PageController(initialPage: 0);
+  final ValueNotifier<double> _pageProgress = ValueNotifier<double>(0.0);
   List<Json> pendingApprovals = [];
   Timer? approvalTimer;
 
@@ -44,10 +45,13 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _pageController.addListener(() {
-      if (!settingsVisited &&
-          _pageController.hasClients &&
-          (_pageController.page ?? 0) > 1.05) {
-        setState(() => settingsVisited = true);
+      if (!_pageController.hasClients) return;
+      final p = _pageController.page;
+      if (p != null) {
+        _pageProgress.value = p;
+        if (!settingsVisited && p > 1.05) {
+          setState(() => settingsVisited = true);
+        }
       }
     });
     load();
@@ -238,6 +242,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _pageController.dispose();
+    _pageProgress.dispose();
     approvalTimer?.cancel();
     super.dispose();
   }
@@ -678,6 +683,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 top: false,
                 child: LiquidGlassNavBar(
                   selectedIndex: tabIndex,
+                  pageProgress: _pageProgress,
                   onSelect: selectTab,
                   items: [
                     LiquidNavItem(

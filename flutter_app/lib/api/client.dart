@@ -555,6 +555,30 @@ class RymeshApi {
     return ConversationEvent.fromJson(Json.from(data['event'] as Map));
   }
 
+  Future<({List<ConversationEvent> events, bool hasMore})> eventsPage(
+    String id, {
+    int? before,
+    bool tail = false,
+    int turns = 10,
+    int limit = 400,
+    String node = 'local',
+  }) async {
+    final q = before != null
+        ? '?before=$before&turns=$turns&limit=$limit'
+        : tail
+        ? '?tail=1&turns=$turns&limit=$limit'
+        : '?after=0&limit=$limit';
+    final d = await _request(
+      'GET',
+      '/api/sessions/${Uri.encodeComponent(id)}/events$q',
+      node: node,
+    );
+    return (
+      events: _list(d['events'], ConversationEvent.fromJson),
+      hasMore: d['has_more'] == true,
+    );
+  }
+
   Future<List<ConversationEvent>> events(
     String id, {
     int? after,

@@ -317,3 +317,63 @@ class _BellWiggleIconState extends State<BellWiggleIcon>
     ),
   );
 }
+
+/// Soft breathing pulse dot for live voice recording indicator.
+class PulseDot extends StatefulWidget {
+  const PulseDot({
+    super.key,
+    this.color = const Color(0xFFEF4444),
+    this.size = 8,
+  });
+  final Color color;
+  final double size;
+
+  @override
+  State<PulseDot> createState() => _PulseDotState();
+}
+
+class _PulseDotState extends State<PulseDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    final inTest = WidgetsBinding.instance.runtimeType.toString().contains(
+      'Test',
+    );
+    if (!inTest) _ctrl.repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _ctrl,
+    builder: (context, _) {
+      final t = Curves.easeInOut.transform(_ctrl.value);
+      return Container(
+        width: widget.size,
+        height: widget.size,
+        decoration: BoxDecoration(
+          color: widget.color.withValues(alpha: 0.45 + 0.55 * t),
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: widget.color.withValues(alpha: 0.35 * t),
+              blurRadius: 6 * t,
+              spreadRadius: 1.5 * t,
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}

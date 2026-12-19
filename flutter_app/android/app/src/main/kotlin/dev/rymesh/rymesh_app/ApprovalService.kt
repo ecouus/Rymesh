@@ -50,7 +50,8 @@ class ApprovalService : Service() {
         notifications.createNotificationChannel(NotificationChannel(
             "approvals", if (chinese) "审批和提问" else "Approvals and questions", NotificationManager.IMPORTANCE_DEFAULT))
         startForeground(1, Notification.Builder(this, "console")
-            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setSmallIcon(R.drawable.ic_stat_rymesh)
+            .setColor(0xFF171718.toInt())
             .setContentTitle(if (chinese) "Rymesh 控制台正在运行" else "Rymesh console is running")
             .setContentIntent(openApp(null, null)).setOngoing(true).build())
         worker.scheduleWithFixedDelay({
@@ -121,7 +122,9 @@ class ApprovalService : Service() {
                 if (chinese) "会话 "+session.take(8) else "Conversation "+session.take(8)
             }
             notifications.notify("$node/$session", 2, Notification.Builder(this, "approvals")
-                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title)
+                .setSmallIcon(R.drawable.ic_stat_rymesh)
+                .setColor(0xFF171718.toInt())
+                .setContentTitle(title)
                 .setContentText(conversation).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setContentIntent(openApp(node, session)).setAutoCancel(true).build())
         }

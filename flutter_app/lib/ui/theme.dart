@@ -310,6 +310,13 @@ class RymeshTheme {
           curve: Curves.easeOut,
         ),
       ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: _SlidePageTransitionsBuilder(),
+          TargetPlatform.iOS: _SlidePageTransitionsBuilder(),
+          TargetPlatform.macOS: _SlidePageTransitionsBuilder(),
+        },
+      ),
       chipTheme: ChipThemeData(
         backgroundColor: control,
         side: BorderSide(color: line, width: .5),
@@ -357,6 +364,46 @@ class RymeshTheme {
         border: field,
         enabledBorder: field,
         focusedBorder: field.copyWith(borderSide: BorderSide(color: muted)),
+      ),
+    );
+  }
+}
+
+class _SlidePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _SlidePageTransitionsBuilder();
+
+  static final _primaryTween = Tween<Offset>(
+    begin: const Offset(1, 0),
+    end: Offset.zero,
+  );
+  static final _secondaryTween = Tween<Offset>(
+    begin: Offset.zero,
+    end: const Offset(-0.28, 0),
+  );
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final primary = CurvedAnimation(
+      parent: animation,
+      curve: Curves.fastEaseInToSlowEaseOut,
+      reverseCurve: Curves.fastEaseInToSlowEaseOut.flipped,
+    );
+    final secondary = CurvedAnimation(
+      parent: secondaryAnimation,
+      curve: Curves.fastEaseInToSlowEaseOut,
+      reverseCurve: Curves.fastEaseInToSlowEaseOut.flipped,
+    );
+    return SlideTransition(
+      position: secondary.drive(_secondaryTween),
+      child: SlideTransition(
+        position: primary.drive(_primaryTween),
+        child: child,
       ),
     );
   }

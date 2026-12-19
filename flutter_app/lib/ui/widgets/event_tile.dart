@@ -185,91 +185,112 @@ class EventTile extends StatelessWidget {
       case 'assistant_delta':
         final streaming = event.kind == 'assistant_delta';
         final answer = p['console'] == true ? tr(text) : text;
+        final scheme = Theme.of(context).colorScheme;
         final actionStyle = IconButton.styleFrom(
-          minimumSize: const Size(38, 36),
+          minimumSize: const Size(36, 34),
           padding: EdgeInsets.zero,
-          alignment: const Alignment(0, -0.45),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          visualDensity: VisualDensity.standard,
+          visualDensity: VisualDensity.compact,
+          foregroundColor: scheme.onSurfaceVariant,
         );
         return Padding(
-          padding: const EdgeInsets.only(top: 2, bottom: 6, right: 24),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
-              decoration: BoxDecoration(
-                color: RymeshTheme.chatBubble(context),
-                borderRadius: BorderRadius.circular(RymeshTheme.bubbleRadius),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  MarkdownBody(
-                    key: ValueKey(Theme.of(context).brightness),
-                    data: streaming ? '$text▍' : answer,
-                    selectable: true,
-                    styleSheet: MarkdownStyleSheet(
-                      p: TextStyle(
-                        fontSize: 16,
-                        height: 1.47,
-                        color: Theme.of(context).colorScheme.onSurface,
-                      ),
-                      code: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 14,
-                        color: Theme.of(context).colorScheme.onSurface,
-                        backgroundColor: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainer,
-                      ),
-                      codeblockDecoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surfaceContainer,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
+          padding: const EdgeInsets.only(top: 4, bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MarkdownBody(
+                key: ValueKey(Theme.of(context).brightness),
+                data: streaming ? '$text▍' : answer,
+                selectable: true,
+                styleSheet: MarkdownStyleSheet(
+                  p: TextStyle(
+                    fontSize: 16,
+                    height: 1.62,
+                    color: scheme.onSurface,
                   ),
-                  if (!streaming) ...[
-                    Row(
-                      children: [
-                        AnimatedCopyButton(
-                          text: answer,
-                          tooltip: tr('复制'),
-                          size: 17,
-                          style: actionStyle,
-                        ),
-                        if (onRegenerate != null)
-                          IconButton(
-                            key: const Key('regenerate-reply'),
-                            tooltip: tr('重新回答'),
-                            iconSize: 17,
-                            style: actionStyle,
-                            onPressed: canRegenerate ? onRegenerate : null,
-                            icon: const Icon(Icons.refresh_rounded),
-                          ),
-                        if (onReadAloud != null && answer.trim().isNotEmpty)
-                          IconButton(
-                            key: const Key('read-aloud'),
-                            tooltip: tr(speaking ? '停止朗读' : '朗读'),
-                            iconSize: 17,
-                            style: actionStyle,
-                            onPressed: () => onReadAloud!(answer),
-                            icon: Icon(
-                              speaking
-                                  ? Icons.stop_rounded
-                                  : Icons.volume_up_outlined,
-                            ),
-                          ),
-                        if (footer != null) Expanded(child: footer!),
-                      ],
-                    ),
-                    if (replyUsage.isNotEmpty)
-                      _ReplyUsageLine(usage: replyUsage),
-                  ],
-                ],
+                  pPadding: const EdgeInsets.only(bottom: 10),
+                  h1: TextStyle(
+                    fontSize: 21,
+                    height: 1.35,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurface,
+                  ),
+                  h2: TextStyle(
+                    fontSize: 18.5,
+                    height: 1.38,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurface,
+                  ),
+                  h3: TextStyle(
+                    fontSize: 16.5,
+                    height: 1.4,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                  strong: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurface,
+                  ),
+                  code: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 14.5,
+                    color: scheme.onSurfaceVariant,
+                    backgroundColor: Colors.transparent,
+                  ),
+                  codeblockPadding: const EdgeInsets.all(12),
+                  codeblockDecoration: BoxDecoration(
+                    color: scheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  listBullet: TextStyle(
+                    fontSize: 16,
+                    height: 1.6,
+                    color: scheme.onSurface,
+                  ),
+                ),
               ),
-            ),
+              if (!streaming) ...[
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    AnimatedCopyButton(
+                      text: answer,
+                      tooltip: tr('复制'),
+                      size: 18,
+                      style: actionStyle,
+                    ),
+                    if (onRegenerate != null)
+                      IconButton(
+                        key: const Key('regenerate-reply'),
+                        tooltip: tr('重新回答'),
+                        iconSize: 18,
+                        style: actionStyle,
+                        onPressed: canRegenerate ? onRegenerate : null,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    if (onReadAloud != null && answer.trim().isNotEmpty)
+                      IconButton(
+                        key: const Key('read-aloud'),
+                        tooltip: tr(speaking ? '停止朗读' : '朗读'),
+                        iconSize: 18,
+                        style: actionStyle,
+                        onPressed: () => onReadAloud!(answer),
+                        icon: Icon(
+                          speaking
+                              ? Icons.stop_rounded
+                              : Icons.volume_up_outlined,
+                        ),
+                      ),
+                    if (footer != null) Expanded(child: footer!),
+                  ],
+                ),
+                if (replyUsage.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  _ReplyUsageLine(usage: replyUsage),
+                ],
+              ],
+            ],
           ),
         );
       case 'thinking':

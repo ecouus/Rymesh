@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,11 +31,13 @@ class LiquidGlassNavBar extends StatefulWidget {
     required this.items,
     required this.selectedIndex,
     required this.onSelect,
+    this.pageProgress,
   });
 
   final List<LiquidNavItem> items;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
+  final ValueListenable<double>? pageProgress;
 
   @override
   State<LiquidGlassNavBar> createState() => _LiquidGlassNavBarState();
@@ -77,14 +80,32 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
       ..addListener(() {
         if (mounted) setState(() {});
       });
+    widget.pageProgress?.addListener(_onPageProgress);
+  }
+
+  void _onPageProgress() {
+    if (_dragging || !mounted) return;
+    final v = widget.pageProgress?.value;
+    if (v == null) return;
+    final clamped = v.clamp(0.0, (widget.items.length - 1).toDouble());
+    if ((clamped - _pos).abs() > 0.001) {
+      if (_posCtrl.isAnimating) _posCtrl.stop();
+      setState(() => _pos = clamped);
+    }
   }
 
   @override
   void didUpdateWidget(covariant LiquidGlassNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.pageProgress != widget.pageProgress) {
+      oldWidget.pageProgress?.removeListener(_onPageProgress);
+      widget.pageProgress?.addListener(_onPageProgress);
+    }
     if (oldWidget.selectedIndex != widget.selectedIndex && !_dragging) {
       _lastCrossed = widget.selectedIndex;
-      _animateTo(widget.selectedIndex.toDouble());
+      if (widget.pageProgress == null) {
+        _animateTo(widget.selectedIndex.toDouble());
+      }
     }
   }
 
@@ -169,6 +190,7 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
 
   @override
   void dispose() {
+    widget.pageProgress?.removeListener(_onPageProgress);
     _posCtrl.dispose();
     _liftCtrl.dispose();
     _stretchCtrl.dispose();
@@ -250,14 +272,12 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
         );
 
         return Center(
-          child: Transform.scale(
-            scale: 1.0 + 0.018 * lift,
-            child: Listener(
-              onPointerDown: _onPointerDown,
-              onPointerMove: _onPointerMove,
-              onPointerUp: (_) => _onPointerEnd(),
-              onPointerCancel: (_) => _onPointerEnd(),
-              child: Container(
+          child: Listener(
+            onPointerDown: _onPointerDown,
+            onPointerMove: _onPointerMove,
+            onPointerUp: (_) => _onPointerEnd(),
+            onPointerCancel: (_) => _onPointerEnd(),
+            child: Container(
                 width: width,
                 height: _barHeight,
                 decoration: BoxDecoration(
@@ -358,23 +378,26 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                                 ),
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.black.withValues(
-                                      alpha: dark
-                                          ? (0.28 + 0.14 * lift)
-                                          : (0.08 + 0.06 * lift),
-                                    ),
-                                    blurRadius: 8 + 8 * lift,
-                                    offset: Offset(0, 2 + 2 * lift),
+                                    color: dark
+                                        ? Colors.black.withValues(alpha: 0.20)
+                                        : const Color(0xFF3B82F6).withValues(
+                                            alpha: 0.10 + 0.06 * lift,
+                                          ),
+                                    blurRadius: 10 + 2 * lift,
+                                    offset: const Offset(0, 2),
                                   ),
                                 ],
                               ),
                             ),
                           ),
                         ),
-                        // 4. Base inactive icons/labels
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: _pad),
-                          child: buildRow(activeLayer: false),
+                        // 4. Base inactive icons/labels (masked outside the sliding lens to prevent ghosting)
+                        ClipPath(
+                          clipper: _InversePillClipper(lensRect),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: _pad),
+                            child: buildRow(activeLayer: false),
+                          ),
                         ),
                         // 5. Clipped active-tinted & slightly magnified layer inside the sliding lens!
                         IgnorePointer(
@@ -394,7 +417,6 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                 ),
               ),
             ),
-          ),
         );
       },
     );
@@ -421,6 +443,20 @@ class _PillClipper extends CustomClipper<Path> {
 
   @override
   bool shouldReclip(_PillClipper old) => old.rect != rect;
+}
+
+class _InversePillClipper extends CustomClipper<Path> {
+  const _InversePillClipper(this.rect);
+  final Rect rect;
+
+  @override
+  Path getClip(Size size) => Path()
+    ..fillType = PathFillType.evenOdd
+    ..addRect(Offset.zero & size)
+    ..addRRect(RRect.fromRectAndRadius(rect, const Radius.circular(100)));
+
+  @override
+  bool shouldReclip(_InversePillClipper old) => old.rect != rect;
 }
 
 class _TouchGlowPainter extends CustomPainter {

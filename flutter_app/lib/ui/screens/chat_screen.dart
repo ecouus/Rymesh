@@ -32,6 +32,7 @@ class ChatScreen extends StatefulWidget {
     this.preferredModel,
     this.agentLabel,
     this.initialPermissionId,
+    this.initialRecentSessions = const [],
   });
 
   /// A new, empty conversation for [agent]. Nothing is created on the server
@@ -46,6 +47,7 @@ class ChatScreen extends StatefulWidget {
     this.preferredProfile,
     this.preferredModel,
     this.agentLabel,
+    this.initialRecentSessions = const [],
   }) : session = Session('', agent, cwd, '', '', '', '', const {}),
        initialPermissionId = null;
 
@@ -56,6 +58,7 @@ class ChatScreen extends StatefulWidget {
   final String? preferredModel;
   final String? agentLabel;
   final String? initialPermissionId;
+  final List<Session> initialRecentSessions;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -84,7 +87,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   List<Json> slashCommands = [];
   bool _commandsLoaded = false;
   List<Json> modelChoices = [];
-  List<Session> recentDraftSessions = const [];
+  late List<Session> recentDraftSessions = widget.initialRecentSessions;
   Json sessionSettings = {};
   String selectedProfile = '';
   final Map<String, Set<int>> questionChoices = {};
@@ -94,6 +97,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final TextEditingController decisionReason = TextEditingController();
   late Session session = widget.session;
   bool loading = true, sending = false, stopping = false;
+  bool hasMoreHistory = false, loadingOlder = false;
+  int _anchorSeq = 0;
+  static const Key _centerSliverKey = ValueKey('chat-center-sliver');
   bool get isDraft => session.id.isEmpty;
   late String draftCwd = widget.session.cwd;
   String get cwd => isDraft ? draftCwd : session.cwd;
@@ -135,6 +141,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         setState(() {});
       }
     });
+    scroll.addListener(_onScroll);
     _activeVoiceOwner = this;
     _voice.setMethodCallHandler(_handleVoiceEvent);
     if (isDraft) {
@@ -160,12 +167,50 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _onScroll() {
+    if (!hasMoreHistory || loadingOlder || loading || isDraft) return;
+    if (scroll.hasClients &&
+        scroll.position.pixels <= scroll.position.minScrollExtent + 320) {
+      unawaited(_loadOlder());
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    if (loadingOlder || !hasMoreHistory || events.isEmpty || isDraft) return;
+    final firstSeq = events.first.seq;
+    setState(() => loadingOlder = true);
+    try {
+      final page = await widget.api.eventsPage(
+        session.id,
+        before: firstSeq,
+        turns: 15,
+        limit: 500,
+        node: widget.node,
+      );
+      if (!mounted) return;
+      final seen = events.map((e) => e.seq).toSet();
+      final older = page.events.where((e) => !seen.contains(e.seq)).toList();
+      setState(() {
+        if (older.isNotEmpty) {
+          events.insertAll(0, older);
+        }
+        hasMoreHistory = page.hasMore && older.isNotEmpty;
+        loadingOlder = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => loadingOlder = false);
+    }
+  }
+
   void _openDraftRecent(Session picked) {
     sub?.cancel();
     setState(() {
       session = picked;
       recentDraftSessions = const [];
       events.clear();
+      hasMoreHistory = false;
+      loadingOlder = false;
+      _anchorSeq = 0;
       loading = true;
       failure = null;
     });
@@ -182,10 +227,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       });
     }
     try {
-      final (detail, initial) = await (
+      final (detail, page) = await (
         api.sessionDetail(session.id, node: node),
-        api.events(session.id, tail: true, node: node),
+        api.eventsPage(session.id, tail: true, turns: 10, limit: 400, node: node),
       ).wait;
+      final initial = page.events;
       final persistedPermissions = await api.permissions(
         node: node,
         sessionId: session.id,
@@ -199,6 +245,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             : persistedPermissions;
         sessionSettings = Json.from(detail.rawSettings);
         events.addAll(initial);
+        _anchorSeq = initial.firstOrNull?.seq ?? 0;
+        hasMoreHistory = page.hasMore;
         loading = false;
       });
       scrollToEnd();
@@ -831,45 +879,128 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onTap: () {
                   if (inputFocus.hasFocus) inputFocus.unfocus();
                 },
-                child: isDraft && events.isEmpty && !sending
-                    ? _emptyDraft(c)
-                    : loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : failure != null
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(S.of(c, 'error')),
-                            Text('$failure'),
-                            TextButton(
-                              onPressed: load,
-                              child: Text(S.of(c, 'retry')),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.builder(
-                        controller: scroll,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 12,
-                        ),
-                        itemCount: turns.length,
-                        itemBuilder: (context, index) {
-                          final day = _day(turns[index].user?.ts);
-                          final before = index == 0
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  child: isDraft && events.isEmpty && !sending
+                      ? KeyedSubtree(
+                          key: const ValueKey('chat-body-draft'),
+                          child: _emptyDraft(c),
+                        )
+                      : loading
+                      ? const Center(
+                          key: ValueKey('chat-body-loading'),
+                          child: CircularProgressIndicator(),
+                        )
+                      : failure != null
+                      ? Center(
+                          key: const ValueKey('chat-body-failure'),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(S.of(c, 'error')),
+                              Text('$failure'),
+                              TextButton(
+                                onPressed: load,
+                                child: Text(S.of(c, 'retry')),
+                              ),
+                            ],
+                          ),
+                        )
+                      : KeyedSubtree(
+                          key: ValueKey('chat-body-transcript-${session.id}'),
+                          child: () {
+                        int turnFirstSeq(TranscriptTurn t) {
+                          if (t.user != null) return t.user!.seq;
+                          if (t.steps.isNotEmpty) return t.steps.first.seq;
+                          if (t.answer.isNotEmpty) return t.answer.first.seq;
+                          if (t.attention.isNotEmpty) {
+                            return t.attention.first.seq;
+                          }
+                          return _anchorSeq;
+                        }
+
+                        final splitAt = _anchorSeq == 0
+                            ? 0
+                            : turns.indexWhere(
+                                (t) => turnFirstSeq(t) >= _anchorSeq,
+                              );
+                        final effectiveSplit = splitAt < 0 ? 0 : splitAt;
+                        final olderCount = effectiveSplit;
+                        final currentCount = turns.length - effectiveSplit;
+
+                        Widget buildTurnAt(int ti) {
+                          final day = _day(turns[ti].user?.ts);
+                          final before = ti == 0
                               ? null
-                              : _day(turns[index - 1].user?.ts);
+                              : _day(turns[ti - 1].user?.ts);
                           return Column(
                             children: [
                               if (day != null && day != before)
-                                _dateChip(context, turns[index].user!.ts),
-                              buildTurn(turns[index], pending),
+                                _dateChip(c, turns[ti].user!.ts),
+                              buildTurn(turns[ti], pending),
                             ],
                           );
-                        },
-                      ),
+                        }
+
+                        return CustomScrollView(
+                          controller: scroll,
+                          center: _centerSliverKey,
+                          slivers: [
+                            if (loadingOlder)
+                              SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.6,
+                                        color: scheme.onSurfaceVariant
+                                            .withValues(alpha: 0.45),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (olderCount > 0)
+                              SliverPadding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                ),
+                                sliver: SliverList(
+                                  delegate: SliverChildBuilderDelegate(
+                                    (context, i) =>
+                                        buildTurnAt(olderCount - 1 - i),
+                                    childCount: olderCount,
+                                  ),
+                                ),
+                              ),
+                            SliverPadding(
+                              key: _centerSliverKey,
+                              padding: const EdgeInsets.fromLTRB(
+                                18,
+                                12,
+                                18,
+                                12,
+                              ),
+                              sliver: SliverList(
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, i) =>
+                                      buildTurnAt(effectiveSplit + i),
+                                  childCount: currentCount,
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      }(),
+                        ),
+                ),
               ),
             ),
             if (session.readOnly.isNotEmpty)
@@ -930,8 +1061,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             ],
                           ),
                         ),
-                      if (_slashSuggestions(c).isNotEmpty)
-                        _buildSlashSuggestions(c, scheme),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.bottomCenter,
+                        child: _slashSuggestions(c).isNotEmpty
+                            ? _buildSlashSuggestions(c, scheme)
+                            : const SizedBox.shrink(),
+                      ),
                       _buildComposer(c, active, scheme),
                     ],
                   ),
@@ -1411,13 +1548,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             if (voiceListening)
                               Padding(
                                 padding: const EdgeInsets.only(right: 8),
-                                child: Text(
-                                  isEn ? 'Listening…' : '正在听…',
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFFEF4444),
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const PulseDot(size: 7),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      isEn ? 'Listening…' : '正在听…',
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFFEF4444),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               )
                             else if (active == null && hasContent)
@@ -1555,100 +1699,125 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            if (showRecents)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6, bottom: 6),
-                      child: Text(
-                        isEn ? 'Recent chats' : '最近对话',
-                        style: Theme.of(c).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    Material(
-                      color: bubble.withValues(alpha: 0.88),
-                      borderRadius: BorderRadius.circular(16),
-                      clipBehavior: Clip.antiAlias,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0;
-                              i < recentDraftSessions.length;
-                              i++) ...[
-                            InkWell(
-                              key: ValueKey(
-                                'draft-recent-${recentDraftSessions[i].id}',
-                              ),
-                              onTap: () =>
-                                  _openDraftRecent(recentDraftSessions[i]),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.chat_bubble_outline_rounded,
-                                      size: 16,
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOut,
+                opacity: showRecents ? 1 : 0,
+                child: showRecents
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(left: 6, bottom: 6),
+                              child: Text(
+                                isEn ? 'Recent chats' : '最近对话',
+                                style: Theme.of(c).textTheme.labelSmall
+                                    ?.copyWith(
                                       color: scheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w600,
                                     ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        recentDraftSessions[i].title.isEmpty
-                                            ? S.of(c, 'new')
-                                            : recentDraftSessions[i].title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(c).textTheme.bodyMedium
-                                            ?.copyWith(fontSize: 13.5),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      relativeTime(
-                                        c,
-                                        recentDraftSessions[i].updatedAt,
-                                      ),
-                                      style: Theme.of(c).textTheme.bodySmall
-                                          ?.copyWith(
-                                            fontSize: 11.5,
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    Icon(
-                                      Icons.chevron_right_rounded,
-                                      size: 16,
-                                      color: scheme.onSurfaceVariant
-                                          .withValues(alpha: 0.7),
-                                    ),
-                                  ],
-                                ),
                               ),
                             ),
-                            if (i < recentDraftSessions.length - 1)
-                              Divider(
-                                height: 0.5,
-                                indent: 40,
-                                color: scheme.outlineVariant
-                                    .withValues(alpha: 0.5),
+                            Material(
+                              color: bubble.withValues(alpha: 0.88),
+                              borderRadius: BorderRadius.circular(16),
+                              clipBehavior: Clip.antiAlias,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (
+                                    var i = 0;
+                                    i < recentDraftSessions.length;
+                                    i++
+                                  ) ...[
+                                    InkWell(
+                                      key: ValueKey(
+                                        'draft-recent-${recentDraftSessions[i].id}',
+                                      ),
+                                      onTap: () => _openDraftRecent(
+                                        recentDraftSessions[i],
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 10,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.chat_bubble_outline_rounded,
+                                              size: 16,
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                recentDraftSessions[i]
+                                                        .title
+                                                        .isEmpty
+                                                    ? S.of(c, 'new')
+                                                    : recentDraftSessions[i]
+                                                          .title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: Theme.of(c)
+                                                    .textTheme
+                                                    .bodyMedium
+                                                    ?.copyWith(fontSize: 13.5),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              relativeTime(
+                                                c,
+                                                recentDraftSessions[i]
+                                                    .updatedAt,
+                                              ),
+                                              style: Theme.of(c)
+                                                  .textTheme
+                                                  .bodySmall
+                                                  ?.copyWith(
+                                                    fontSize: 11.5,
+                                                    color:
+                                                        scheme.onSurfaceVariant,
+                                                  ),
+                                            ),
+                                            const SizedBox(width: 2),
+                                            Icon(
+                                              Icons.chevron_right_rounded,
+                                              size: 16,
+                                              color: scheme.onSurfaceVariant
+                                                  .withValues(alpha: 0.7),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    if (i < recentDraftSessions.length - 1)
+                                      Divider(
+                                        height: 0.5,
+                                        indent: 40,
+                                        color: scheme.outlineVariant.withValues(
+                                          alpha: 0.5,
+                                        ),
+                                      ),
+                                  ],
+                                ],
                               ),
+                            ),
                           ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
+            ),
           ],
         );
       },
@@ -2221,57 +2390,115 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         visibleAttention.isNotEmpty ||
         turn.steps.isNotEmpty ||
         turn.answer.isNotEmpty;
+    final answer = turn.answer.firstOrNull;
+    final hasFinal = answer?.kind == 'assistant';
     final stepsKey =
         turn.user?.seq ?? (turn.steps.isEmpty ? -1 : turn.steps.first.seq);
-    final open = openSteps.contains(stepsKey);
-    final chip = turn.steps.isEmpty
+    // While thinking/working (no final answer yet), expand by default unless user closed it;
+    // once the reply finishes, collapse by default unless user explicitly opens it.
+    final open = hasFinal
+        ? openSteps.contains(stepsKey)
+        : !closedSteps.contains(stepsKey);
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final scheme = Theme.of(context).colorScheme;
+    final thinkingBar = turn.steps.isEmpty
         ? null
-        : Align(
-            alignment: Alignment.centerLeft,
-            child: InkWell(
-              key: PageStorageKey(('steps', stepsKey)),
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => setState(() {
-                open ? openSteps.remove(stepsKey) : openSteps.add(stepsKey);
-              }),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.layers_outlined,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        S.chat(context, '执行过程 · %d 步', turn.steps.length),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        : Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Material(
+                    color: scheme.surfaceContainer.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(12),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: PageStorageKey(('steps', stepsKey)),
+                      onTap: () => setState(() {
+                        if (hasFinal) {
+                          open
+                              ? openSteps.remove(stepsKey)
+                              : openSteps.add(stepsKey);
+                        } else {
+                          open
+                              ? closedSteps.add(stepsKey)
+                              : closedSteps.remove(stepsKey);
+                        }
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                hasFinal
+                                    ? (isEn
+                                        ? 'Thought process · ${turn.steps.length} steps'
+                                        : '思考过程 · ${turn.steps.length} 步')
+                                    : (isEn
+                                        ? 'Thinking · ${turn.steps.length} steps'
+                                        : '正在思考 · ${turn.steps.length} 步'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            AnimatedRotation(
+                              turns: open ? 0.5 : 0.0,
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeOutCubic,
+                              child: Icon(
+                                Icons.expand_more,
+                                size: 16,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    Icon(
-                      open ? Icons.expand_less : Icons.chevron_right,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: open
+                      ? Container(
+                          margin: const EdgeInsets.only(top: 6, left: 4),
+                          padding: const EdgeInsets.only(left: 10),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              left: BorderSide(
+                                color: scheme.outlineVariant,
+                                width: 2,
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final event in turn.steps)
+                                tile(event, expanded: false),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
             ),
           );
-    final answer = turn.answer.firstOrNull;
-    final hasFinal = answer?.kind == 'assistant';
     final user = turn.user;
     final prompt = hasFinal && answer!.payload['console'] != true
         ? (user != null && user.taskId == answer.taskId)
@@ -2285,47 +2512,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     )
                     .firstOrNull
         : null;
-    final stepTiles = open
-        ? Padding(
-            padding: const EdgeInsets.only(right: 24, bottom: 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final event in turn.steps) tile(event, expanded: true),
-              ],
-            ),
-          )
-        : null;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (turn.user case final user?) tile(user),
           for (final event in visibleAttention) tile(event),
+          ?thinkingBar,
           if (hasAgent && hasFinal) ...[
-            tile(answer!, footer: chip, prompt: prompt, replyUsage: turn.replyUsage),
-            ?stepTiles,
+            tile(answer!, prompt: prompt, replyUsage: turn.replyUsage),
             for (final event in turn.answer.skip(1)) tile(event),
           ] else ...[
-            if (chip != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6, right: 24),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                    decoration: BoxDecoration(
-                      color: RymeshTheme.chatBubble(context),
-                      borderRadius: BorderRadius.circular(
-                        RymeshTheme.bubbleRadius,
-                      ),
-                    ),
-                    child: chip,
-                  ),
-                ),
-              ),
-            ?stepTiles,
             for (final event in turn.answer) tile(event),
           ],
         ],
@@ -2334,6 +2532,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   final Set<int> openSteps = {};
+  final Set<int> closedSteps = {};
 
   String? _day(String? ts) {
     final t = DateTime.tryParse(ts ?? '')?.toLocal();
@@ -2407,6 +2606,9 @@ Future<Route<void>> draftRoute({
   required Bootstrap data,
 }) async {
   final prefs = await SharedPreferences.getInstance();
+  final initialRecents =
+      data.sessions.where((x) => x.agent == agent).toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   return MaterialPageRoute<void>(
     builder: (_) => ChatScreen.draft(
       api: api,
@@ -2422,6 +2624,7 @@ Future<Route<void>> draftRoute({
           ?.label,
       preferredProfile: prefs.getString('profile:$node:$agent'),
       preferredModel: prefs.getString('model:$node:$agent'),
+      initialRecentSessions: initialRecents.take(3).toList(),
     ),
   );
 }

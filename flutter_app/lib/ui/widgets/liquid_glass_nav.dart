@@ -191,7 +191,9 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxDockW = (count * 96.0 + 24.0).clamp(240.0, 340.0);
-        final width = constraints.maxWidth.clamp(220.0, maxDockW);
+        final width = constraints.maxWidth < 220.0
+            ? constraints.maxWidth
+            : constraints.maxWidth.clamp(220.0, maxDockW);
         _barWidth = width;
         final innerW = width - _pad * 2;
         final slotW = innerW / count;
@@ -212,16 +214,8 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
           children: [
             for (var i = 0; i < count; i++)
               Expanded(
-                child: GestureDetector(
+                child: KeyedSubtree(
                   key: activeLayer ? null : widget.items[i].key,
-                  behavior: HitTestBehavior.opaque,
-                  onTap: activeLayer
-                      ? null
-                      : () {
-                          HapticFeedback.selectionClick();
-                          _animateTo(i.toDouble());
-                          if (i != widget.selectedIndex) widget.onSelect(i);
-                        },
                   child: Center(
                     child: Transform.scale(
                       scale: activeLayer ? (1.0 + 0.08 * lift) : 1.0,

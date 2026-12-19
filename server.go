@@ -1041,7 +1041,9 @@ func (s *Server) handleCreateMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.TouchSession(id)
 	s.schedule()
-	t, _ = s.store.GetTask(t.ID)
+	if updated, err := s.store.GetTask(t.ID); err == nil && updated != nil {
+		t = updated
+	}
 	pos, ahead, _ := s.store.QueueWait(t.ID)
 	t.QueuePosition, t.QueueAhead = pos, ahead
 	writeJSON(w, 202, map[string]any{

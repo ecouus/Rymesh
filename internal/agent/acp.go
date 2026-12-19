@@ -300,6 +300,7 @@ func (c *acpSession) flush() {
 	thought, text := c.thought.String(), c.text.String()
 	c.thought.Reset()
 	c.text.Reset()
+	c.lastDelta = time.Time{}
 	c.state.Unlock()
 	if t := strings.TrimSpace(thought); t != "" {
 		c.event("thinking", map[string]any{"text": t})

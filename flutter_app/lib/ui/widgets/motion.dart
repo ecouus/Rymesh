@@ -69,7 +69,12 @@ class _ShimmerTextState extends State<ShimmerText>
           child: child,
         );
       },
-      child: Text(widget.text, style: widget.style),
+      child: Text(
+        widget.text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: widget.style,
+      ),
     );
   }
 }
@@ -194,7 +199,7 @@ class _BeamPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BeamPainter old) =>
-      old.progress != progress || old.color != color;
+      old.progress != progress || old.color != color || old.radius != radius;
 }
 
 /// Spring icon-swap copy button: swaps copy icon to green checkmark on tap

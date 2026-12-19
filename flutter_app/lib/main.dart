@@ -53,7 +53,7 @@ class _RymeshAppState extends State<RymeshApp> {
       state
           .connect(_testUrl, _testTicket)
           .then((_) async {
-            if (_android && state.api != null) {
+            if (_android && state.api != null && state.keepAliveService) {
               try {
                 await _console.invokeMethod<void>('watchApprovals', {
                   'origin': state.baseUrl,
@@ -90,9 +90,13 @@ class _RymeshAppState extends State<RymeshApp> {
       final url = await _console.invokeMethod<String>('startConsole');
       final login = Uri.parse(url!);
       await state.connect(login.origin, login.queryParameters['t']);
-      await _console.invokeMethod<void>('watchApprovals', {
-        'cookie': state.api!.sessionCookie,
-      });
+      if (state.keepAliveService) {
+        await _console.invokeMethod<void>('watchApprovals', {
+          'cookie': state.api!.sessionCookie,
+        });
+      } else {
+        await _console.invokeMethod<void>('stopApprovals');
+      }
     } catch (error) {
       _startupError = error.toString();
       // The manual connection screen remains available for debug and desktop.

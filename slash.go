@@ -160,7 +160,7 @@ func (s *Server) handleLocalCommand(w http.ResponseWriter, sess *store.Session, 
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		details := agent.InspectAgentDetails(ctx, sess.Cwd, info)
+		details := agent.InspectAgentDetails(ctx, "", info)
 		if len(details.MCP) == 0 {
 			reply("未检测到 MCP 服务")
 			return true
@@ -182,7 +182,7 @@ func (s *Server) handleLocalCommand(w http.ResponseWriter, sess *store.Session, 
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		details := agent.InspectAgentDetails(ctx, sess.Cwd, info)
+		details := agent.InspectAgentDetails(ctx, "", info)
 		if len(details.Skills) == 0 {
 			reply("未检测到已安装的 Skill")
 			return true
@@ -198,17 +198,22 @@ func (s *Server) handleLocalCommand(w http.ResponseWriter, sess *store.Session, 
 		reply(strings.Join(lines, "\n"))
 		return true
 	case "diff":
+		cwd, err := s.config().AllowedCWD(sess.Cwd)
+		if err != nil {
+			reply(err.Error())
+			return true
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "git", "status", "-s")
-		cmd.Dir = sess.Cwd
+		cmd.Dir = cwd
 		stOut, err := cmd.CombinedOutput()
 		if err != nil {
 			reply("当前目录不是 Git 仓库或无法读取改动。")
 			return true
 		}
 		diffCmd := exec.CommandContext(ctx, "git", "diff", "--stat")
-		diffCmd.Dir = sess.Cwd
+		diffCmd.Dir = cwd
 		diffOut, _ := diffCmd.CombinedOutput()
 		combined := strings.TrimSpace(string(stOut))
 		if d := strings.TrimSpace(string(diffOut)); d != "" {

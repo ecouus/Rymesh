@@ -52,6 +52,10 @@ class MainActivity : FlutterActivity() {
                     if (origin != null && cookie != null) watchApprovals(origin, cookie)
                     result.success(null)
                 }
+                "stopApprovals" -> {
+                    stopService(Intent(this, ApprovalService::class.java))
+                    result.success(null)
+                }
                 "startConsole" -> startConsole(result)
                 else -> result.notImplemented()
             }

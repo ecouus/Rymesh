@@ -140,7 +140,7 @@ class _HomeScreenState extends State<HomeScreen> {
         current = id;
       });
       if (id == null) return;
-      widget.state.node = id;
+      widget.state.setNode(id);
       final prefs = await SharedPreferences.getInstance();
       if (!mounted || version != loadVersion) return;
       await prefs.setString('node', id);
@@ -709,26 +709,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-String _relative(BuildContext c, String iso) {
-  final t = DateTime.tryParse(iso)?.toLocal();
-  if (t == null) return '';
-  final now = DateTime.now();
-  final diff = now.difference(t);
-  if (diff.inMinutes < 1) return S.chat(c, '刚刚');
-  if (diff.inMinutes < 60) return S.chat(c, '%d 分钟前', diff.inMinutes);
-  final days = DateTime(
-    now.year,
-    now.month,
-    now.day,
-  ).difference(DateTime(t.year, t.month, t.day)).inDays;
-  if (days == 0) return S.chat(c, '%d 小时前', diff.inHours);
-  if (days == 1) return S.chat(c, '昨天');
-  String two(int v) => v.toString().padLeft(2, '0');
-  return t.year == now.year
-      ? '${two(t.month)}-${two(t.day)}'
-      : '${t.year}-${two(t.month)}-${two(t.day)}';
-}
-
 String _basename(String path) {
   final parts = path.split('/').where((part) => part.isNotEmpty);
   return parts.isEmpty ? path : parts.last;
@@ -859,7 +839,7 @@ class _SessionRow extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          _relative(c, x.updatedAt),
+                          relativeTime(c, x.updatedAt),
                           style: Theme.of(c).textTheme.bodySmall?.copyWith(
                             fontSize: 13,
                             height: 18 / 13,

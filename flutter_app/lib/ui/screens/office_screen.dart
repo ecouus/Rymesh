@@ -423,6 +423,7 @@ class _OfficeScreenState extends State<OfficeScreen>
     if (oldWidget.nodeId != widget.nodeId) {
       // Fresh random office layout whenever switching devices!
       _walkers.clear();
+      _boss.navigateTo('boss_desk', _BossActivity.desk);
     }
     if (oldWidget.active != widget.active) _syncTicker();
   }

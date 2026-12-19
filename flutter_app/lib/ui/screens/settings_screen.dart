@@ -41,6 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _checkingUpdateAgent;
   String? _checkedSuccessAgent;
   String _loadedNode = '';
+  int _loadVersion = 0;
   RymeshApi get api => widget.state.api!;
   String t(String key) => S.of(context, key);
 
@@ -61,6 +62,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> load() async {
+    final version = ++_loadVersion;
     setState(() {
       loading = true;
       failure = null;
@@ -72,7 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         api.sshKeyInventory(),
         api.sshHosts(),
       ]);
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         settings = values[0] as Json;
         devices = (values[1] as List<Device>).map((d) => d.raw).toList();
@@ -82,7 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         loading = false;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           failure = errorText(e);
           loading = false;
@@ -130,33 +132,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool secret = false,
     String? note,
     int lines = 1,
-  }) async {
-    final c = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(label),
-        scrollable: true,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (note != null) Text(note),
-            TextField(controller: c, obscureText: secret, maxLines: lines),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(S.of(ctx, 'cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, c.text),
-            child: Text(S.of(ctx, 'save')),
-          ),
-        ],
-      ),
-    );
-  }
+  }) => showDialog<String>(
+    context: context,
+    builder: (_) => _AskDialog(
+      label: label,
+      initial: initial,
+      secret: secret,
+      note: note,
+      lines: lines,
+    ),
+  );
 
   Future<bool> confirm(
     String title,
@@ -643,72 +628,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) await load();
   }
 
-  Future<void> manageKeys() async {
-    final inventory = await api.sshKeyInventory();
-    final list = inventory['keys'] as List? ?? const [];
-    if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: Text(t('keys')),
-              trailing: IconButton(
-                icon: const Icon(Icons.add),
-                onPressed: () async {
-                  final n = await ask(t('generateKey'));
-                  if (n != null) {
-                    await api.generateSshKey(n);
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    await manageKeys();
-                  }
-                },
-              ),
-            ),
-            for (final k in list)
-              ListTile(
-                title: Text(k['name'].toString()),
-                subtitle: Text(
-                  [k['type'], k['fingerprint']].whereType<String>().join(' · '),
-                ),
-                onTap: () => report(() async {
-                  final changed = await keyDetails(k as Json);
-                  if (changed && ctx.mounted) {
-                    Navigator.pop(ctx);
-                    await manageKeys();
-                  }
-                }),
-              ),
-            for (final key in (inventory['detected'] as List? ?? const []))
-              if (key['imported'] != true)
-                ListTile(
-                  title: Text(key['name'].toString()),
-                  subtitle: Text(
-                    [
-                      key['fingerprint'],
-                      if (key['encrypted'] == true) t('keyPassphrase'),
-                    ].whereType<String>().join(' · '),
-                  ),
-                  trailing: IconButton(
-                    tooltip: t('importKey'),
-                    icon: const Icon(Icons.download),
-                    onPressed: () => report(() async {
-                      if (await importKey(key as Json) == null) return;
-                      if (!ctx.mounted) return;
-                      Navigator.pop(ctx);
-                      await manageKeys();
-                    }),
-                  ),
-                ),
-          ],
-        ),
-      ),
-    );
-    await load();
-  }
-
   Future<bool> keyDetails(Json key) async {
     final public = key['public'] as String? ?? '';
     final usedBy = (key['used_by'] as List? ?? []).join(' · ');
@@ -839,7 +758,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       withData: true,
     );
     if (file == null) return;
-    await importBundle(utf8.decode(file.files.single.bytes!));
+    final picked = file.files.single;
+    final bytes =
+        picked.bytes ??
+        (picked.path != null ? await File(picked.path!).readAsBytes() : null);
+    if (bytes == null) return;
+    await importBundle(utf8.decode(bytes));
   }
 
   List<String> warnings(Json data) =>
@@ -1638,7 +1562,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _sectionHeader(t('keys')),
         ..._keysSectionWidgets(),
       ],
-      'keys' => _keysSectionWidgets(),
       'migration' => [
         OutlinedButton(
           onPressed: () => report(exportFile),
@@ -1752,6 +1675,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
               });
             }
           },
+        ),
+        GroupCard(
+          margin: EdgeInsets.zero,
+          children: [
+            SwitchListTile(
+              key: const Key('keep-alive-switch'),
+              title: Text(
+                Localizations.localeOf(context).languageCode == 'en'
+                    ? 'Background keep-alive & alerts'
+                    : '后台保活与审批通知',
+              ),
+              subtitle: Text(
+                Localizations.localeOf(context).languageCode == 'en'
+                    ? 'Show a persistent notification to keep SSH connected and push approval alerts in background'
+                    : '开启后在通知栏常驻以保持后台连接并推送审批提醒',
+              ),
+              value: widget.state.keepAliveService,
+              onChanged: (v) async {
+                await widget.state.setKeepAliveService(v);
+                if (mounted) setState(() {});
+              },
+            ),
+          ],
         ),
       ],
       _ => serviceInfo(cfg),
@@ -1969,21 +1915,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                           ),
                           const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.primaryContainer,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              version,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: colors.onPrimaryContainer,
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.primaryContainer,
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                version,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.onPrimaryContainer,
+                                ),
                               ),
                             ),
                           ),
@@ -2100,6 +2050,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
       style: Theme.of(context).textTheme.labelMedium
           ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
     ),
+  );
+}
+
+class _AskDialog extends StatefulWidget {
+  const _AskDialog({
+    required this.label,
+    required this.initial,
+    required this.secret,
+    required this.note,
+    required this.lines,
+  });
+  final String label, initial;
+  final bool secret;
+  final String? note;
+  final int lines;
+  @override
+  State<_AskDialog> createState() => _AskDialogState();
+}
+
+class _AskDialogState extends State<_AskDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.label),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.note != null) Text(widget.note!),
+        TextField(
+          controller: _controller,
+          obscureText: widget.secret,
+          maxLines: widget.lines,
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(S.of(context, 'cancel')),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text),
+        child: Text(S.of(context, 'save')),
+      ),
+    ],
   );
 }
 

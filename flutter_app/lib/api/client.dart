@@ -590,6 +590,7 @@ class RymeshApi {
     );
     return Task.fromJson({
       ...?d['task'] as Map?,
+      if (d['session'] is Map) '_session': d['session'],
       if (d.containsKey('queue_ahead')) 'queue_ahead': d['queue_ahead'],
       if (d.containsKey('queue_position'))
         'queue_position': d['queue_position'],

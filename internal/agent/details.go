@@ -67,8 +67,8 @@ func listCLIMCP(ctx context.Context, agentName, bin string) []MCPItem {
 	defer cancel()
 	cmd := exec.CommandContext(qctx, bin, args...)
 	cmd.Stdin = nil
-	raw, err := cmd.CombinedOutput()
-	if err != nil && len(raw) == 0 {
+	raw, err := cmd.Output()
+	if err != nil || len(raw) == 0 {
 		return []MCPItem{}
 	}
 	items := []MCPItem{}
@@ -140,10 +140,14 @@ func listAgentSkills(homeDir, agentName string) []SkillItem {
 			continue
 		}
 		for _, e := range entries {
+			full := filepath.Join(d.path, e.Name())
 			if !e.IsDir() {
-				continue
+				st, statErr := os.Stat(full)
+				if statErr != nil || !st.IsDir() {
+					continue
+				}
 			}
-			mdPath := filepath.Join(d.path, e.Name(), "SKILL.md")
+			mdPath := filepath.Join(full, "SKILL.md")
 			name, desc, ok := parseSkillFrontmatter(mdPath, e.Name())
 			if !ok || seen[name] {
 				continue

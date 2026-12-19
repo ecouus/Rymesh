@@ -29,6 +29,7 @@ class ChatScreen extends StatefulWidget {
     required this.node,
     required this.profile,
     this.preferredProfile,
+    this.preferredModel,
     this.agentLabel,
     this.initialPermissionId,
   });
@@ -43,6 +44,7 @@ class ChatScreen extends StatefulWidget {
     required this.node,
     required this.profile,
     this.preferredProfile,
+    this.preferredModel,
     this.agentLabel,
   }) : session = Session('', agent, cwd, '', '', '', '', const {}),
        initialPermissionId = null;
@@ -51,6 +53,7 @@ class ChatScreen extends StatefulWidget {
   final Session session;
   final String node, profile;
   final String? preferredProfile;
+  final String? preferredModel;
   final String? agentLabel;
   final String? initialPermissionId;
 
@@ -61,12 +64,13 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   static const _speech = MethodChannel('dev.rymesh.app/speech');
   static const _voice = MethodChannel('dev.rymesh.app/voice');
+  static _ChatScreenState? _activeVoiceOwner;
   String? _speechRequest;
   int? _speakingSeq;
   bool voiceListening = false;
   String _voicePrefix = '';
   bool _keyboardWasVisible = false;
-  double _lastKeyboardInset = 0;
+  double _maxKeyboardInset = 0;
   final input = TextEditingController();
   final inputFocus = FocusNode();
   final scroll = ScrollController();
@@ -115,6 +119,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     selectedProfile = widget.preferredProfile ?? '';
+    if ((widget.preferredModel?.isNotEmpty ?? false) && isDraft) {
+      sessionSettings['model'] = widget.preferredModel;
+    }
     inputFocus.addListener(() {
       if (mounted && inputFocused != inputFocus.hasFocus) {
         setState(() => inputFocused = inputFocus.hasFocus);
@@ -128,6 +135,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         setState(() {});
       }
     });
+    _activeVoiceOwner = this;
     _voice.setMethodCallHandler(_handleVoiceEvent);
     if (isDraft) {
       loading = false;
@@ -302,9 +310,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           loading = true;
         });
         await load();
+        if (!mounted || failure != null) return;
       }
-      await _enqueueMessage(value);
-      if (mounted) scrollToEnd();
+      final task = await _enqueueMessage(value);
+      if (mounted) {
+        if (task.raw['_session'] is Map) {
+          _openDraftRecent(
+            Session.fromJson(Json.from(task.raw['_session'] as Map)),
+          );
+        } else {
+          scrollToEnd();
+        }
+      }
     } catch (error) {
       if (mounted) {
         if (input.text.isEmpty) input.text = rawText;
@@ -626,20 +643,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (view == null) return;
     final bottom = view.viewInsets.bottom / view.devicePixelRatio;
-    if (bottom > 40 && bottom >= _lastKeyboardInset) {
+    if (bottom > 100) {
       _keyboardWasVisible = true;
-    } else if (_keyboardWasVisible &&
-        (bottom == 0 || bottom < _lastKeyboardInset - 6)) {
+      if (bottom > _maxKeyboardInset) _maxKeyboardInset = bottom;
+    }
+    if (_keyboardWasVisible &&
+        (bottom == 0 ||
+            (_maxKeyboardInset > 100 && bottom < _maxKeyboardInset * 0.55))) {
       _keyboardWasVisible = false;
+      _maxKeyboardInset = 0;
       if (inputFocus.hasFocus) {
         inputFocus.unfocus();
       }
     }
-    if (bottom == 0) _keyboardWasVisible = false;
-    _lastKeyboardInset = bottom;
   }
 
   @override
@@ -649,10 +669,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (voiceListening) {
       unawaited(_voice.invokeMethod<void>('cancel').catchError((_) {}));
     }
-    _voice.setMethodCallHandler(null);
+    if (_activeVoiceOwner == this) {
+      _voice.setMethodCallHandler(null);
+      _activeVoiceOwner = null;
+    }
     sub?.cancel();
     inputFocus.dispose();
     input.dispose();
+    decisionReason.dispose();
+    for (final c in questionText.values) {
+      c.dispose();
+    }
     scroll.dispose();
     super.dispose();
   }
@@ -988,6 +1015,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (arg.isEmpty) {
         await chooseProfile();
       } else {
+        try {
+          final b = await widget.api.bootstrap(node: widget.node);
+          final valid = (b.profiles[session.agent] as List? ?? const [])
+              .whereType<Map>()
+              .map((m) => m['id']?.toString() ?? '')
+              .where((id) => id.isNotEmpty)
+              .toList();
+          if (valid.isNotEmpty && !valid.contains(arg)) {
+            if (mounted) {
+              showMessage(
+                isEn
+                    ? 'Unknown mode "$arg". Valid: ${valid.join(', ')}'
+                    : '未知模式 "$arg"，可选：${valid.join(' / ')}',
+              );
+            }
+            return true;
+          }
+        } catch (_) {}
+        if (!mounted) return true;
         setState(() => selectedProfile = arg);
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('profile:${widget.node}:${session.agent}', arg);
@@ -1024,7 +1070,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: ListView.separated(
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListView.separated(
         shrinkWrap: true,
         padding: const EdgeInsets.symmetric(vertical: 4),
         itemCount: items.length,
@@ -1088,6 +1136,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -1328,32 +1377,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           children: [
                             plusButton(keyed: t >= 0.5),
                             const SizedBox(width: 4),
-                            Flexible(
-                              child: InkWell(
-                                key: const Key('composer-model-pill'),
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: chooseModel,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 6,
-                                  ),
-                                  child: Text(
-                                    modelText,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w500,
-                                      color: scheme.onSurface.withValues(
-                                        alpha: 0.82,
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: InkWell(
+                                    key: const Key('composer-model-pill'),
+                                    borderRadius: BorderRadius.circular(12),
+                                    onTap: chooseModel,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 6,
+                                      ),
+                                      child: Text(
+                                        modelText,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w500,
+                                          color: scheme.onSurface.withValues(
+                                            alpha: 0.82,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                            const Spacer(),
                             if (voiceListening)
                               Padding(
                                 padding: const EdgeInsets.only(right: 8),
@@ -1601,71 +1655,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> showOptions() async {
-    final c = context;
-    final model = (sessionSettings['model']?.toString().isNotEmpty ?? false)
-        ? sessionSettings['model'].toString()
-        : S.chat(c, '默认模型');
-    await showModalBottomSheet<void>(
-      context: c,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              key: const Key('profile-chip'),
-              leading: const Icon(Icons.shield_outlined),
-              title: Text(S.chat(c, '模式')),
-              subtitle: Text(profile),
-              onTap: () {
-                Navigator.pop(sheet);
-                chooseProfile();
-              },
-            ),
-            ListTile(
-              key: const Key('model-chip'),
-              leading: const Icon(Icons.memory),
-              title: Text(S.chat(c, '模型')),
-              subtitle: Text(model),
-              onTap: () {
-                Navigator.pop(sheet);
-                chooseModel();
-              },
-            ),
-            ListTile(
-              key: const Key('open-terminal-button'),
-              leading: const Icon(Icons.terminal),
-              title: Text(S.chat(c, '终端')),
-              onTap: () {
-                Navigator.pop(sheet);
-                openTerminal();
-              },
-            ),
-            ListTile(
-              key: const Key('open-files-button'),
-              leading: const Icon(Icons.folder_open),
-              title: Text(S.chat(c, '浏览文件')),
-              onTap: () {
-                Navigator.pop(sheet);
-                openFiles();
-              },
-            ),
-            ListTile(
-              key: const Key('slash-chip'),
-              leading: const Icon(Icons.code),
-              title: Text(S.chat(c, '斜杠命令')),
-              subtitle: const Text('/'),
-              onTap: () {
-                Navigator.pop(sheet);
-                loadCommands();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> chooseProfile() async {
     final b = await widget.api.bootstrap(node: widget.node);
     final options = (b.profiles[session.agent] as List? ?? const [])
@@ -1805,38 +1794,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('model:${widget.node}:${session.agent}', choice);
-      setState(() {});
-    }
-  }
-
-  Future<void> loadCommands() async {
-    try {
-      slashCommands = await widget.api.commands(
-        session.agent,
-        node: widget.node,
-      );
-    } catch (e) {
-      if (mounted) showMessage('$e');
-      return;
-    }
-    if (!mounted) return;
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        children: [
-          for (final command in slashCommands)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, '/${command['name']}'),
-              child: Text(
-                '/${command['name']}  ${command['description'] ?? ''}',
-              ),
-            ),
-        ],
-      ),
-    );
-    if (choice != null) {
-      input.text = choice;
-      input.selection = TextSelection.collapsed(offset: choice.length);
+      if (mounted) setState(() {});
     }
   }
 
@@ -2463,6 +2421,7 @@ Future<Route<void>> draftRoute({
           .firstOrNull
           ?.label,
       preferredProfile: prefs.getString('profile:$node:$agent'),
+      preferredModel: prefs.getString('model:$node:$agent'),
     ),
   );
 }
@@ -2507,11 +2466,16 @@ class _HistorySheetState extends State<_HistorySheet> {
               '${x.title} ${x.cwd}'.toLowerCase().contains(query.toLowerCase()),
         )
         .toList();
+    final bottomInset = MediaQuery.of(c).viewInsets.bottom;
+    final maxH = ((MediaQuery.of(c).size.height - bottomInset) * 0.72).clamp(
+      240.0,
+      MediaQuery.of(c).size.height * 0.72,
+    );
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(c).viewInsets.bottom),
+        padding: EdgeInsets.only(bottom: bottomInset),
         child: SizedBox(
-          height: MediaQuery.of(c).size.height * .7,
+          height: maxH,
           child: Column(
             children: [
               Padding(
@@ -2656,10 +2620,14 @@ class _DirectoryPickerSheetState extends State<_DirectoryPickerSheet> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.72,
+    final maxH = ((MediaQuery.of(context).size.height - bottomInset) * 0.72)
+        .clamp(240.0, MediaQuery.of(context).size.height * 0.72);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: bottomInset),
+        child: SizedBox(
+          height: maxH,
         child: Column(
           children: [
             Padding(
@@ -2777,6 +2745,7 @@ class _DirectoryPickerSheetState extends State<_DirectoryPickerSheet> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

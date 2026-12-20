@@ -1495,39 +1495,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   ];
 
+  Future<void> _reorderDevices(int oldIndex, int newIndex) async {
+    if (oldIndex == newIndex ||
+        oldIndex < 0 ||
+        oldIndex >= devices.length ||
+        newIndex < 0 ||
+        newIndex >= devices.length) {
+      return;
+    }
+    setState(() {
+      final moved = devices.removeAt(oldIndex);
+      devices.insert(newIndex, moved);
+    });
+    try {
+      await api.reorderDevices([
+        for (final d in devices) d['id'].toString(),
+      ]);
+    } catch (e) {
+      await load();
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
+
   List<Widget> _pageChildren(String page) {
     return switch (page) {
       'devices' => [
         if (devices.isEmpty) ListTile(title: Text(S.of(context, 'noDevices'))),
-        for (final d in devices)
-          Card(
-            child: ListTile(
-              title: Text(d['name'].toString()),
-              subtitle: Text(
-                '${d['ssh_user'] ?? ''}@${d['ssh_host'] ?? ''}${(d['ssh_port'] != null && d['ssh_port'] != 22) ? ':${d['ssh_port']}' : ''}',
-              ),
-              trailing: PopupMenuButton<String>(
-                onSelected: (v) {
-                  if (v == 'deploy') report(() => deviceFlow(d));
-                  if (v == 'edit') addDevice(null, d);
-                  if (v == 'delete') {
-                    report(() async {
-                      if (await confirm(t('delete'), d['name'].toString())) {
-                        await api.deleteDevice(d['id'].toString());
-                        await load();
-                      }
-                    });
-                  }
-                },
-                itemBuilder: (_) => [
-                  if (d['transport'] == 'ssh')
-                    PopupMenuItem(value: 'deploy', child: Text(t('deploy'))),
-                  PopupMenuItem(
-                    value: 'edit',
-                    child: Text(S.of(context, 'edit')),
+        if (devices.isNotEmpty)
+          ReorderableListView.builder(
+            key: const Key('devices-reorder-list'),
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            itemCount: devices.length,
+            onReorderItem: _reorderDevices,
+            itemBuilder: (context, i) {
+              final d = devices[i];
+              return ReorderableDelayedDragStartListener(
+                key: ValueKey('device-card-${d['id']}'),
+                index: i,
+                child: Card(
+                  child: ListTile(
+                    title: Text(d['name'].toString()),
+                    subtitle: Text(
+                      '${d['ssh_user'] ?? ''}@${d['ssh_host'] ?? ''}${(d['ssh_port'] != null && d['ssh_port'] != 22) ? ':${d['ssh_port']}' : ''}',
+                    ),
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (v) {
+                        if (v == 'deploy') report(() => deviceFlow(d));
+                        if (v == 'edit') addDevice(null, d);
+                        if (v == 'delete') {
+                          report(() async {
+                            if (await confirm(
+                              t('delete'),
+                              d['name'].toString(),
+                            )) {
+                              await api.deleteDevice(d['id'].toString());
+                              await load();
+                            }
+                          });
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (d['transport'] == 'ssh')
+                          PopupMenuItem(
+                            value: 'deploy',
+                            child: Text(t('deploy')),
+                          ),
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: Text(S.of(context, 'edit')),
+                        ),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Text(S.of(context, 'delete')),
+                        ),
+                      ],
+                    ),
                   ),
-                  PopupMenuItem(value: 'delete', child: Text(t('delete'))),
-                ],
+                ),
+              );
+            },
+          ),
+        if (devices.length > 1)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Text(
+              Localizations.localeOf(context).languageCode == 'en'
+                  ? 'Long-press and drag to reorder servers'
+                  : '长按拖动可调整服务器顺序，首页切换同步生效',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
           ),

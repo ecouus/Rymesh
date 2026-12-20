@@ -163,6 +163,7 @@ func (s *Server) routes() {
 	// Device management (this console's own device list and keys; devices.go).
 	m.HandleFunc("GET /api/devices", s.authed(s.handleListDevices))
 	m.HandleFunc("POST /api/devices", s.authed(s.handleCreateDevice))
+	m.HandleFunc("PUT /api/devices/order", s.authed(s.handleReorderDevices))
 	m.HandleFunc("PATCH /api/devices/{id}", s.authed(s.handlePatchDevice))
 	m.HandleFunc("DELETE /api/devices/{id}", s.authed(s.handleDeleteDevice))
 	m.HandleFunc("POST /api/devices/{id}/test", s.authed(s.handleDeviceTest))

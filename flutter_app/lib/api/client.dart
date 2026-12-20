@@ -157,6 +157,12 @@ class RymeshApi {
     body: {},
     hub: true,
   );
+  Future<Json> reorderDevices(List<String> ids) => _request(
+    'PUT',
+    '/api/devices/order',
+    body: {'ids': ids},
+    hub: true,
+  );
   Future<Json> testDevice(String id) => _request(
     'POST',
     '/api/devices/${Uri.encodeComponent(id)}/test',

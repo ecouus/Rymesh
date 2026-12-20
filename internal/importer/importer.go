@@ -20,6 +20,9 @@ import (
 type ImportReport struct {
 	CodexFiles  int `json:"codex_files"`
 	ClaudeFiles int `json:"claude_files"`
+	AgyFiles    int `json:"agy_files,omitempty"`
+	PiFiles     int `json:"pi_files,omitempty"`
+	DshFiles    int `json:"dsh_files,omitempty"`
 	// HermesProfiles is how many Hermes profiles were exported this pass
 	// (unchanged ones are skipped), HermesSessions the conversations in them.
 	HermesProfiles int `json:"hermes_profiles,omitempty"`
@@ -105,6 +108,9 @@ func (im *Importer) ImportAll() ImportReport {
 	im.importCodexThreads(&rep)
 	im.importClaude(&rep)
 	im.importHermes(&rep)
+	im.importAgy(&rep)
+	im.importPi(&rep)
+	im.importDsh(&rep)
 	rep.FinishedAt = util.NowRFC3339()
 	return rep
 }

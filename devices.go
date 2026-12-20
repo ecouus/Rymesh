@@ -272,6 +272,43 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+func (s *Server) handleReorderDevices(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		return
+	}
+	if err := s.saveNodes(func(nodes []config.NodeConfig) ([]config.NodeConfig, error) {
+		byID := make(map[string]config.NodeConfig, len(nodes))
+		for _, n := range nodes {
+			byID[n.ID] = n
+		}
+		reordered := make([]config.NodeConfig, 0, len(nodes))
+		seen := make(map[string]bool, len(nodes))
+		for _, id := range in.IDs {
+			if n, ok := byID[id]; ok && !seen[id] {
+				reordered = append(reordered, n)
+				seen[id] = true
+			}
+		}
+		for _, n := range nodes {
+			if !seen[n.ID] {
+				reordered = append(reordered, n)
+			}
+		}
+		return reordered, nil
+	}); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := []deviceView{}
+	for _, n := range s.config().Nodes {
+		out = append(out, viewDevice(n))
+	}
+	writeJSON(w, 200, map[string]any{"devices": out})
+}
+
 // handleDeviceTest walks the add-device flow one step at a time:
 //
 //	stage "hostkey" — first contact: show the fingerprint for confirmation

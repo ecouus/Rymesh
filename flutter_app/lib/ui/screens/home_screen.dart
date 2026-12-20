@@ -30,6 +30,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? current;
   Object? failure;
   bool loading = true;
+  bool _officeRefreshing = false;
   bool discovered = false;
   bool searching = false;
   String query = '';
@@ -164,6 +165,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
       final result = await api.bootstrap(node: id);
+      if (id != 'local') _persistSnapshot(id, result);
       if (mounted && version == loadVersion) {
         setState(() {
           bootstrap = result;
@@ -177,9 +179,16 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _persistSnapshot(String node, Bootstrap data) {
+    final api = widget.state.api;
+    if (api == null || node == 'local' || data.raw.isEmpty) return;
+    unawaited(api.saveSnapshot(node, data.toSnapshotJson()).catchError((_) {}));
+  }
+
   Future<void> refreshBootstrap(String node) async {
     try {
       final fresh = await widget.state.api!.bootstrap(node: node);
+      if (node != 'local') _persistSnapshot(node, fresh);
       if (mounted && current == node) setState(() => bootstrap = fresh);
     } catch (_) {
       // Keep the list we already have if the refresh fails.
@@ -531,9 +540,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _manualRefreshOffice() async {
+    if (_officeRefreshing || current == null) return;
+    setState(() => _officeRefreshing = true);
+    try {
+      await Future.wait([refreshBootstrap(current!), refreshApprovals()]);
+    } finally {
+      if (mounted) setState(() => _officeRefreshing = false);
+    }
+  }
+
   Widget _officeStatusPill(BuildContext c, {required bool online}) {
     final isZh = Localizations.localeOf(c).languageCode == 'zh';
-    final label = online
+    final label = _officeRefreshing
+        ? (isZh ? '刷新中' : 'Syncing')
+        : online
         ? (isZh ? '已连接' : 'Connected')
         : S.of(c, 'offline');
     final dotColor = online
@@ -543,49 +564,67 @@ class _HomeScreenState extends State<HomeScreen> {
       borderRadius: BorderRadius.circular(100),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const Key('office-status-pill'),
             borderRadius: BorderRadius.circular(100),
-            gradient: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0xA8242C38), Color(0x8F181E27)],
-            ),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.28),
-              width: 1.0,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: dotColor,
-                  shape: BoxShape.circle,
-                  boxShadow: online
-                      ? [
-                          BoxShadow(
-                            color: dotColor.withValues(alpha: 0.7),
-                            blurRadius: 6,
-                          ),
-                        ]
-                      : null,
+            onTap: _manualRefreshOffice,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(100),
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xA8242C38), Color(0x8F181E27)],
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.28),
+                  width: 1.0,
                 ),
               ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_officeRefreshing)
+                    const SizedBox(
+                      width: 10,
+                      height: 10,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        color: Colors.white,
+                      ),
+                    )
+                  else
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: dotColor,
+                        shape: BoxShape.circle,
+                        boxShadow: online
+                            ? [
+                                BoxShadow(
+                                  color: dotColor.withValues(alpha: 0.7),
+                                  blurRadius: 6,
+                                ),
+                              ]
+                            : null,
+                      ),
+                    ),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

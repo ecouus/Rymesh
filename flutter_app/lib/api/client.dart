@@ -273,6 +273,15 @@ class RymeshApi {
     return d.isEmpty ? null : d;
   }
 
+  Future<void> saveSnapshot(String id, Json body) async {
+    await _request(
+      'PUT',
+      '/api/nodes/${Uri.encodeComponent(id)}/snapshot',
+      body: body,
+      hub: true,
+    );
+  }
+
   Future<Session> createSession({
     required String agent,
     required String cwd,

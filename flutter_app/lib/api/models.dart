@@ -166,13 +166,31 @@ class Bootstrap {
     this.profiles = const {},
     this.tasks = const [],
     this.permissions = const [],
+    this.raw = const {},
   });
   final List<Agent> agents;
   final List<Session> sessions;
   final String csrf;
-  final Json config, profiles;
+  final Json config, profiles, raw;
   final List<Task> tasks;
   final List<Json> permissions;
+
+  Json toSnapshotJson() {
+    final rawSessions = (raw['sessions'] as List? ?? const [])
+        .whereType<Map>()
+        .toList()
+      ..sort(
+        (a, b) => (b['updated_at']?.toString() ?? '').compareTo(
+          a['updated_at']?.toString() ?? '',
+        ),
+      );
+    return {
+      'agents': raw['agents'] is List ? raw['agents'] : const [],
+      'sessions': rawSessions.take(60).toList(),
+      'config': config,
+      'profiles': profiles,
+    };
+  }
 
   String defaultProfile(String agent) {
     final modes = (profiles[agent] as List? ?? const []).whereType<Map>();
@@ -195,6 +213,7 @@ class Bootstrap {
     profiles: Json.from(j['profiles'] as Map? ?? const {}),
     tasks: _list(j['tasks'], Task.fromJson),
     permissions: _list(j['permissions'], (v) => v),
+    raw: j,
   );
 }
 

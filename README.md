@@ -50,11 +50,13 @@ Get the files for your platform from [Releases](https://github.com/ecouus/Rymesh
 | Platform | File | Requirements |
 |---|---|---|
 | Android | `Rymesh-Android.apk` | Android 8.0 or later, 64-bit ARM |
-| Linux node | `rymesh_linux_amd64`, `rymesh_linux_arm64` | Usually not needed: the app uploads it when it sets up a server |
+| Node program | `rymesh_<linux\|darwin>_<amd64\|arm64>.gz` | Not needed by hand: servers and Macs download it themselves (`rymesh update`), or the app pushes it |
 
 **Android**. Install the APK and allow “install unknown apps” when asked.
 
-`SHA256SUMS` in each release lists the files' checksums.
+`SHA256SUMS` in each release lists the files' checksums, and `SHA256SUMS.sig` is its ed25519 signature (the public key is built into the programs; the app and `rymesh update` check it, so mirror sites are only used as untrusted transport).
+
+**Updating**: Settings → Devices shows each server's version and an upgrade badge; the upgrade button makes the server download the new release from GitHub itself (fastest of GitHub / gh-proxy.com / gh-proxy.org, override with `RYMESH_UPDATE_MIRRORS`), keeping the previous program as `rymesh.prev` and rolling back if the new one does not start. Settings → About → Check for updates updates the app the same way.
 
 ## Getting started
 
@@ -154,9 +156,9 @@ Requires Go 1.26 or later.
 ```bash
 make build      # the command-line program, ./rymesh
 make test       # go vet + go test -race
-make dist       # programs for every platform (including the Linux nodes the apps carry) → dist/
+make dist       # programs (and .gz copies) for every platform → dist/
 make android    # the Android APK → dist/Rymesh-Android.apk
-make release    # every release file and its checksum → dist/release/
+make release    # release files, SHA256SUMS and its signature → dist/release/ (needs the signing key, see below)
 ```
 
 Android also needs Flutter, Java 17 or newer, the Android SDK (API 36) and NDK, and gomobile:
@@ -167,6 +169,8 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/<version> \
        JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 go install golang.org/x/mobile/cmd/gomobile@latest golang.org/x/mobile/cmd/gobind@latest
 ```
+
+Releases are signed: `make release` signs `SHA256SUMS` with the ed25519 key in `~/.config/rymesh/release-signing.key` (or `$RYMESH_RELEASE_KEY`); its public half is the constant in `internal/update/sums.go`. Upload every file listed at the end of `make release`.
 
 Configure the existing release signing key with `rymesh.keystore`, `rymesh.keyAlias`, `rymesh.storePassword` and `rymesh.keyPassword` in `~/.gradle/gradle.properties`. Without these settings, Gradle uses the local debug key. Install over the existing Rymesh app using an APK signed with the same key to keep devices, SSH keys and settings.
 

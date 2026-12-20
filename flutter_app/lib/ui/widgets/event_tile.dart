@@ -13,6 +13,7 @@ class EventTile extends StatelessWidget {
     super.key,
     required this.event,
     this.loadField,
+    this.loadFull,
     this.expanded = false,
     this.pending = false,
     this.footer,
@@ -29,6 +30,9 @@ class EventTile extends StatelessWidget {
   final Map<String, num> replyUsage;
   final ConversationEvent event;
   final Future<Object?> Function(int, String)? loadField;
+
+  /// Fetches the untruncated payload of a tool event stored as a preview.
+  final Future<Map<String, dynamic>> Function(int)? loadFull;
   final bool expanded, pending;
 
   static const toolLabels = {
@@ -141,6 +145,31 @@ class EventTile extends StatelessWidget {
             ),
           ),
         );
+    Widget fullOutput() {
+      final fields = p['truncated_fields'];
+      if (p['truncated'] != true ||
+          fields is! List ||
+          fields.isEmpty ||
+          loadFull == null) {
+        return const SizedBox.shrink();
+      }
+      final size = p['full_size'];
+      final kb = size is num ? '${(size / 1024).ceil()} KB' : '';
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          key: const Key('show-full-output'),
+          onPressed: () => _showFullOutput(
+            context,
+            loadFull!(event.seq),
+            fields.map((e) => e.toString()).toList(),
+          ),
+          icon: const Icon(Icons.unfold_more_rounded, size: 18),
+          label: Text(tr('展开完整输出（%s）', kb)),
+        ),
+      );
+    }
+
     Widget field(Object? value, {String? label}) =>
         _EventField(value: value, label: label, loadField: loadField);
     switch (event.kind) {
@@ -309,10 +338,12 @@ class EventTile extends StatelessWidget {
             field(p['output'], label: tr('输出')),
           if (p['exit_code'] != null && p['exit_code'] != 0)
             meta('exit ${p['exit_code']}'),
+          fullOutput(),
         ], summary: toolSummary(p['input']));
       case 'tool_result':
         return disclosure(tr('工具结果'), [
           field(p['output']),
+          fullOutput(),
         ], summary: _summarize(context, p['output'], 70));
       case 'usage':
         final usage = p['usage'] as Map? ?? const {};
@@ -359,6 +390,7 @@ class EventTile extends StatelessWidget {
       case 'notice':
         return meta(text.startsWith('任务结束：') ? '' : tr(text));
       case 'stderr':
+        if (text.startsWith('✓ [headless] ')) return meta(text);
         return disclosure(tr('Agent 标准错误'), [field(text)]);
       case 'permission_denied':
         return meta(
@@ -484,6 +516,59 @@ class _ReplyUsageLine extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Shows the untruncated tool output in a scrollable, selectable dialog. The
+/// text is split into lines inside a ListView so a 700 KB output is built
+/// lazily instead of as one giant Text widget.
+Future<void> _showFullOutput(
+  BuildContext context,
+  Future<Map<String, dynamic>> future,
+  List<String> fields,
+) {
+  future.ignore(); // the dialog reports the failure; never leave it unhandled
+  return showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text(S.chat(dialog, '完整输出')),
+      content: SizedBox(
+        width: double.maxFinite,
+        height: MediaQuery.of(dialog).size.height * .6,
+        child: FutureBuilder<Map<String, dynamic>>(
+          future: future,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Text(S.chat(context, '完整输出已不可用（原始记录被删除或无法定位）'));
+            }
+            if (!snapshot.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final lines = <String>[];
+            for (final f in fields) {
+              final text = _pretty(snapshot.data![f]);
+              if (fields.length > 1) lines.add('[$f]');
+              lines.addAll(text.split('\n'));
+            }
+            return SelectionArea(
+              child: ListView.builder(
+                itemCount: lines.length,
+                itemBuilder: (_, i) => Text(
+                  lines[i],
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialog).pop(),
+          child: Text(S.chat(dialog, '关闭')),
+        ),
+      ],
+    ),
+  );
 }
 
 bool _nonzero(Object? value) => value is num && value != 0;

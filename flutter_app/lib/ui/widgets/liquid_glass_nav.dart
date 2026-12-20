@@ -70,12 +70,13 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
           setState(() => _pos = _posCtrl.value);
         }
       });
-    _liftCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 220),
-    )..addListener(() {
-      if (mounted) setState(() {});
-    });
+    _liftCtrl =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 220),
+        )..addListener(() {
+          if (mounted) setState(() {});
+        });
     _stretchCtrl = AnimationController.unbounded(vsync: this, value: 0)
       ..addListener(() {
         if (mounted) setState(() {});
@@ -278,145 +279,137 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
             onPointerUp: (_) => _onPointerEnd(),
             onPointerCancel: (_) => _onPointerEnd(),
             child: Container(
-                width: width,
-                height: _barHeight,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(100),
-                  boxShadow: dark
-                      ? const [
-                          BoxShadow(
-                            color: Color(0x66000000),
-                            blurRadius: 24,
-                            offset: Offset(0, 8),
-                          ),
-                        ]
-                      : const [
-                          BoxShadow(
-                            color: Color(0x22000000),
-                            blurRadius: 22,
-                            offset: Offset(0, 8),
-                          ),
-                        ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(100),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // 1. Frosted liquid-glass dock base + specular rim
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(100),
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: dark
-                                  ? const [
-                                      Color(0xB82C3038),
-                                      Color(0xA61D2026),
-                                    ]
-                                  : const [
-                                      Color(0xCCFDFDFC),
-                                      Color(0xB5F0F2F0),
-                                    ],
-                            ),
-                            border: Border.all(
-                              color: dark
-                                  ? Colors.white.withValues(alpha: 0.16)
-                                  : Colors.white.withValues(alpha: 0.85),
-                              width: 1.0,
-                            ),
-                          ),
+              width: width,
+              height: _barHeight,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(100),
+                boxShadow: dark
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x66000000),
+                          blurRadius: 24,
+                          offset: Offset(0, 8),
                         ),
-                        // 2. Subtle touch-following specular glow
-                        if (_touchLocal != null)
-                          IgnorePointer(
-                            child: CustomPaint(
-                              painter: _TouchGlowPainter(
-                                center: _touchLocal!,
-                                dark: dark,
-                              ),
-                            ),
-                          ),
-                        // 3. Sliding liquid-glass lens platter
-                        Positioned.fromRect(
-                          rect: lensRect,
-                          child: IgnorePointer(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(100),
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: dark
-                                      ? [
-                                          Colors.white.withValues(
-                                            alpha: 0.14 + 0.08 * lift,
-                                          ),
-                                          Colors.white.withValues(
-                                            alpha: 0.06 + 0.04 * lift,
-                                          ),
-                                        ]
-                                      : [
-                                          Colors.white.withValues(
-                                            alpha: 0.94,
-                                          ),
-                                          const Color(0xFFDBEAFE).withValues(
-                                            alpha: 0.88 - 0.16 * lift,
-                                          ),
-                                        ],
-                                ),
-                                border: Border.all(
-                                  color: dark
-                                      ? Colors.white.withValues(
-                                          alpha: 0.24 + 0.18 * lift,
-                                        )
-                                      : Colors.white.withValues(alpha: 0.95),
-                                  width: 1.1,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: dark
-                                        ? Colors.black.withValues(alpha: 0.20)
-                                        : const Color(0xFF3B82F6).withValues(
-                                            alpha: 0.10 + 0.06 * lift,
-                                          ),
-                                    blurRadius: 10 + 2 * lift,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        // 4. Base inactive icons/labels (masked outside the sliding lens to prevent ghosting)
-                        ClipPath(
-                          clipper: _InversePillClipper(lensRect),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: _pad),
-                            child: buildRow(activeLayer: false),
-                          ),
-                        ),
-                        // 5. Clipped active-tinted & slightly magnified layer inside the sliding lens!
-                        IgnorePointer(
-                          child: ClipPath(
-                            clipper: _PillClipper(lensRect),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: _pad,
-                              ),
-                              child: buildRow(activeLayer: true),
-                            ),
-                          ),
+                      ]
+                    : const [
+                        BoxShadow(
+                          color: Color(0x22000000),
+                          blurRadius: 22,
+                          offset: Offset(0, 8),
                         ),
                       ],
-                    ),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(100),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // 1. Frosted liquid-glass dock base + specular rim
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(100),
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: dark
+                                ? const [Color(0xB82C3038), Color(0xA61D2026)]
+                                : const [Color(0xCCFDFDFC), Color(0xB5F0F2F0)],
+                          ),
+                          border: Border.all(
+                            color: dark
+                                ? Colors.white.withValues(alpha: 0.16)
+                                : Colors.white.withValues(alpha: 0.85),
+                            width: 1.0,
+                          ),
+                        ),
+                      ),
+                      // 2. Subtle touch-following specular glow
+                      if (_touchLocal != null)
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _TouchGlowPainter(
+                              center: _touchLocal!,
+                              dark: dark,
+                            ),
+                          ),
+                        ),
+                      // 3. Sliding liquid-glass lens platter
+                      Positioned.fromRect(
+                        rect: lensRect,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(100),
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: dark
+                                    ? [
+                                        Colors.white.withValues(
+                                          alpha: 0.14 + 0.08 * lift,
+                                        ),
+                                        Colors.white.withValues(
+                                          alpha: 0.06 + 0.04 * lift,
+                                        ),
+                                      ]
+                                    : [
+                                        Colors.white.withValues(alpha: 0.94),
+                                        const Color(
+                                          0xFFDBEAFE,
+                                        ).withValues(alpha: 0.88 - 0.16 * lift),
+                                      ],
+                              ),
+                              border: Border.all(
+                                color: dark
+                                    ? Colors.white.withValues(
+                                        alpha: 0.24 + 0.18 * lift,
+                                      )
+                                    : Colors.white.withValues(alpha: 0.95),
+                                width: 1.1,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: dark
+                                      ? Colors.black.withValues(alpha: 0.20)
+                                      : const Color(
+                                          0xFF3B82F6,
+                                        ).withValues(alpha: 0.10 + 0.06 * lift),
+                                  blurRadius: 10 + 2 * lift,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 4. Base inactive icons/labels (masked outside the sliding lens to prevent ghosting)
+                      ClipPath(
+                        clipper: _InversePillClipper(lensRect),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: _pad),
+                          child: buildRow(activeLayer: false),
+                        ),
+                      ),
+                      // 5. Clipped active-tinted & slightly magnified layer inside the sliding lens!
+                      IgnorePointer(
+                        child: ClipPath(
+                          clipper: _PillClipper(lensRect),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: _pad,
+                            ),
+                            child: buildRow(activeLayer: true),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
+          ),
         );
       },
     );
@@ -438,8 +431,9 @@ class _PillClipper extends CustomClipper<Path> {
   final Rect rect;
 
   @override
-  Path getClip(Size size) => Path()
-    ..addRRect(RRect.fromRectAndRadius(rect, const Radius.circular(100)));
+  Path getClip(Size size) =>
+      Path()
+        ..addRRect(RRect.fromRectAndRadius(rect, const Radius.circular(100)));
 
   @override
   bool shouldReclip(_PillClipper old) => old.rect != rect;

@@ -27,6 +27,7 @@ class ChatScreen extends StatefulWidget {
     required this.api,
     required this.session,
     required this.node,
+    this.nodeOnline = true,
     required this.profile,
     this.preferredProfile,
     this.preferredModel,
@@ -43,6 +44,7 @@ class ChatScreen extends StatefulWidget {
     required String agent,
     required String cwd,
     required this.node,
+    this.nodeOnline = true,
     required this.profile,
     this.preferredProfile,
     this.preferredModel,
@@ -54,6 +56,7 @@ class ChatScreen extends StatefulWidget {
   final RymeshApi api;
   final Session session;
   final String node, profile;
+  final bool nodeOnline;
   final String? preferredProfile;
   final String? preferredModel;
   final String? agentLabel;
@@ -82,6 +85,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool inputFocused = false;
   bool uploading = false;
   StreamSubscription<ConversationEvent>? sub;
+  Timer? _nodeStatusTimer;
+  late bool _nodeOnline = widget.nodeOnline;
   SessionActivity activity = const SessionActivity();
   List<Json> permissions = [];
   List<Json> slashCommands = [];
@@ -94,6 +99,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final Map<String, TextEditingController> questionText = {};
   String? pendingPermissionId;
   String? pendingDecision;
+  final Set<String> _expandedPermissionCommands = {};
   final TextEditingController decisionReason = TextEditingController();
   late Session session = widget.session;
   bool loading = true, sending = false, stopping = false;
@@ -126,6 +132,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _nodeStatusTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      try {
+        final listing = await widget.api.nodes(fast: false);
+        final online =
+            listing.nodes
+                .where((item) => item.id == widget.node)
+                .firstOrNull
+                ?.online ??
+            false;
+        if (mounted && online != _nodeOnline) {
+          setState(() => _nodeOnline = online);
+        }
+      } catch (_) {
+        if (mounted && _nodeOnline) setState(() => _nodeOnline = false);
+      }
+    });
     WidgetsBinding.instance.addObserver(this);
     selectedProfile = widget.preferredProfile ?? '';
     if ((widget.preferredModel?.isNotEmpty ?? false) && isDraft) {
@@ -159,9 +181,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       final data = await widget.api.bootstrap(node: widget.node);
       if (!mounted || !isDraft) return;
-      final list =
-          data.sessions.where((x) => x.agent == session.agent).toList()
-            ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final list = data.sessions.where((x) => x.agent == session.agent).toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       setState(() {
         recentDraftSessions = list.take(3).toList();
       });
@@ -296,7 +317,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       final (detail, page) = await (
         api.sessionDetail(session.id, node: node),
-        api.eventsPage(session.id, tail: true, turns: 10, limit: 400, node: node),
+        api.eventsPage(
+          session.id,
+          tail: true,
+          turns: 10,
+          limit: 400,
+          node: node,
+        ),
       ).wait;
       final initial = page.events;
       final persistedPermissions = await api.permissions(
@@ -378,11 +405,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void scrollToEnd() {
+    void jump() {
+      if (!mounted || !scroll.hasClients) return;
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && scroll.hasClients) {
-        scroll.jumpTo(scroll.position.maxScrollExtent);
-      }
+      jump();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        jump();
+      });
     });
+    Future<void>.delayed(const Duration(milliseconds: 180), jump);
   }
 
   Future<Object?> loadField(int seq, String field) async =>
@@ -391,6 +425,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         seq,
         node: widget.node,
       )).payload[field];
+
+  Future<Json> loadFull(int seq) =>
+      widget.api.eventFull(session.id, seq, node: widget.node);
 
   void showMessage(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -583,7 +620,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
     final file = picked?.files.firstOrNull;
     if (file == null || !mounted) return;
-    final bytes = file.bytes ??
+    final bytes =
+        file.bytes ??
         (file.path != null ? await File(file.path!).readAsBytes() : null);
     if (bytes == null || !mounted) return;
     setState(() => uploading = true);
@@ -794,6 +832,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _nodeStatusTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_stopSpeech());
     if (voiceListening) {
@@ -838,8 +877,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final turns = TranscriptTurn.fromEvents(events);
     final scheme = Theme.of(c).colorScheme;
     final surface = RymeshTheme.chatBubble(c);
-    final statusText = (active == null && activity.status == 'idle')
-        ? S.chat(c, '在线')
+    final statusText = !_nodeOnline
+        ? S.chat(c, '节点离线')
+        : (active == null && activity.status == 'idle')
+        ? S.chat(c, '空闲')
         : S.status(c, activity.status, ahead);
     return ChatBackdrop(
       child: Scaffold(
@@ -965,131 +1006,149 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         if (inputFocus.hasFocus) inputFocus.unfocus();
                       },
                       child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  child: isDraft && events.isEmpty && !sending
-                      ? KeyedSubtree(
-                          key: const ValueKey('chat-body-draft'),
-                          child: _emptyDraft(c),
-                        )
-                      : loading
-                      ? const Center(
-                          key: ValueKey('chat-body-loading'),
-                          child: CircularProgressIndicator(),
-                        )
-                      : failure != null
-                      ? Center(
-                          key: const ValueKey('chat-body-failure'),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(S.of(c, 'error')),
-                              Text('$failure'),
-                              TextButton(
-                                onPressed: load,
-                                child: Text(S.of(c, 'retry')),
-                              ),
-                            ],
-                          ),
-                        )
-                      : KeyedSubtree(
-                          key: ValueKey('chat-body-transcript-${session.id}'),
-                          child: () {
-                        int turnFirstSeq(TranscriptTurn t) {
-                          if (t.user != null) return t.user!.seq;
-                          if (t.steps.isNotEmpty) return t.steps.first.seq;
-                          if (t.answer.isNotEmpty) return t.answer.first.seq;
-                          if (t.attention.isNotEmpty) {
-                            return t.attention.first.seq;
-                          }
-                          return _anchorSeq;
-                        }
-
-                        final splitAt = _anchorSeq == 0
-                            ? 0
-                            : turns.indexWhere(
-                                (t) => turnFirstSeq(t) >= _anchorSeq,
-                              );
-                        final effectiveSplit = splitAt < 0 ? 0 : splitAt;
-                        final olderCount = effectiveSplit;
-                        final currentCount = turns.length - effectiveSplit;
-
-                        Widget buildTurnAt(int ti) {
-                          final day = _day(turns[ti].user?.ts);
-                          final before = ti == 0
-                              ? null
-                              : _day(turns[ti - 1].user?.ts);
-                          final isLatestPromptTurn =
-                              ti == turns.length - 1 && turns[ti].user != null;
-                          return Column(
-                            key: isLatestPromptTurn ? _latestTurnKey : null,
-                            children: [
-                              if (day != null && day != before)
-                                _dateChip(c, turns[ti].user!.ts),
-                              buildTurn(turns[ti], pending),
-                            ],
-                          );
-                        }
-
-                        return CustomScrollView(
-                          key: _viewportKey,
-                          controller: scroll,
-                          center: _centerSliverKey,
-                          slivers: [
-                            if (loadingOlder)
-                              SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 12,
-                                  ),
-                                  child: Center(
-                                    child: SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 1.6,
-                                        color: scheme.onSurfaceVariant
-                                            .withValues(alpha: 0.45),
-                                      ),
+                        duration: const Duration(milliseconds: 180),
+                        switchInCurve: Curves.easeOut,
+                        switchOutCurve: Curves.easeIn,
+                        child: isDraft && events.isEmpty && !sending
+                            ? KeyedSubtree(
+                                key: const ValueKey('chat-body-draft'),
+                                child: _emptyDraft(c),
+                              )
+                            : loading
+                            ? const Center(
+                                key: ValueKey('chat-body-loading'),
+                                child: CircularProgressIndicator(),
+                              )
+                            : failure != null
+                            ? Center(
+                                key: const ValueKey('chat-body-failure'),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(S.of(c, 'error')),
+                                    Text('$failure'),
+                                    TextButton(
+                                      onPressed: load,
+                                      child: Text(S.of(c, 'retry')),
                                     ),
-                                  ),
+                                  ],
                                 ),
-                              ),
-                            if (olderCount > 0)
-                              SliverPadding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
+                              )
+                            : KeyedSubtree(
+                                key: ValueKey(
+                                  'chat-body-transcript-${session.id}',
                                 ),
-                                sliver: SliverList(
-                                  delegate: SliverChildBuilderDelegate(
-                                    (context, i) =>
-                                        buildTurnAt(olderCount - 1 - i),
-                                    childCount: olderCount,
-                                  ),
-                                ),
+                                child: () {
+                                  int turnFirstSeq(TranscriptTurn t) {
+                                    if (t.user != null) return t.user!.seq;
+                                    if (t.steps.isNotEmpty) {
+                                      return t.steps.first.seq;
+                                    }
+                                    if (t.answer.isNotEmpty) {
+                                      return t.answer.first.seq;
+                                    }
+                                    if (t.attention.isNotEmpty) {
+                                      return t.attention.first.seq;
+                                    }
+                                    return _anchorSeq;
+                                  }
+
+                                  final splitAt = _anchorSeq == 0
+                                      ? 0
+                                      : turns.indexWhere(
+                                          (t) => turnFirstSeq(t) >= _anchorSeq,
+                                        );
+                                  final effectiveSplit = splitAt < 0
+                                      ? 0
+                                      : splitAt;
+                                  final olderCount = effectiveSplit;
+                                  final currentCount =
+                                      turns.length - effectiveSplit;
+
+                                  Widget buildTurnAt(int ti) {
+                                    final day = _day(turns[ti].user?.ts);
+                                    final before = ti == 0
+                                        ? null
+                                        : _day(turns[ti - 1].user?.ts);
+                                    final isLatestPromptTurn =
+                                        ti == turns.length - 1 &&
+                                        turns[ti].user != null;
+                                    return Column(
+                                      key: isLatestPromptTurn
+                                          ? _latestTurnKey
+                                          : null,
+                                      children: [
+                                        if (day != null && day != before)
+                                          _dateChip(c, turns[ti].user!.ts),
+                                        buildTurn(turns[ti], pending),
+                                      ],
+                                    );
+                                  }
+
+                                  return CustomScrollView(
+                                    key: _viewportKey,
+                                    controller: scroll,
+                                    center: _centerSliverKey,
+                                    slivers: [
+                                      if (loadingOlder)
+                                        SliverToBoxAdapter(
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 12,
+                                            ),
+                                            child: Center(
+                                              child: SizedBox(
+                                                width: 14,
+                                                height: 14,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 1.6,
+                                                      color: scheme
+                                                          .onSurfaceVariant
+                                                          .withValues(
+                                                            alpha: 0.45,
+                                                          ),
+                                                    ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      if (olderCount > 0)
+                                        SliverPadding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                          ),
+                                          sliver: SliverList(
+                                            delegate:
+                                                SliverChildBuilderDelegate(
+                                                  (context, i) => buildTurnAt(
+                                                    olderCount - 1 - i,
+                                                  ),
+                                                  childCount: olderCount,
+                                                ),
+                                          ),
+                                        ),
+                                      SliverPadding(
+                                        key: _centerSliverKey,
+                                        padding: const EdgeInsets.fromLTRB(
+                                          18,
+                                          12,
+                                          18,
+                                          12,
+                                        ),
+                                        sliver: SliverList(
+                                          delegate: SliverChildBuilderDelegate(
+                                            (context, i) =>
+                                                buildTurnAt(effectiveSplit + i),
+                                            childCount: currentCount,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                }(),
                               ),
-                            SliverPadding(
-                              key: _centerSliverKey,
-                              padding: const EdgeInsets.fromLTRB(
-                                18,
-                                12,
-                                18,
-                                12,
-                              ),
-                              sliver: SliverList(
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, i) =>
-                                      buildTurnAt(effectiveSplit + i),
-                                  childCount: currentCount,
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      }(),
-                        ),
-                ),
+                      ),
                     ),
                   ),
                   Positioned(
@@ -1230,10 +1289,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   List<Json> _allSlashCommands(BuildContext c) {
     final isEn = Localizations.localeOf(c).languageCode == 'en';
     final fallback = <Json>[
-      {
-        'name': 'model',
-        'description': isEn ? 'Switch model' : '选择或切换模型',
-      },
+      {'name': 'model', 'description': isEn ? 'Switch model' : '选择或切换模型'},
       {
         'name': 'mode',
         'description': isEn ? 'Switch permission mode' : '切换工作模式与权限',
@@ -1242,10 +1298,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         'name': 'permissions',
         'description': isEn ? 'Switch permission mode' : '切换权限模式',
       },
-      {
-        'name': 'plan',
-        'description': isEn ? 'Switch to plan mode' : '切换到计划模式',
-      },
+      {'name': 'plan', 'description': isEn ? 'Switch to plan mode' : '切换到计划模式'},
     ];
     final seen = <String>{};
     final out = <Json>[];
@@ -1264,7 +1317,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     final q = text.substring(1).toLowerCase();
     return _allSlashCommands(c)
-        .where((cmd) => (cmd['name']?.toString() ?? '').toLowerCase().startsWith(q))
+        .where(
+          (cmd) => (cmd['name']?.toString() ?? '').toLowerCase().startsWith(q),
+        )
         .toList();
   }
 
@@ -1349,69 +1404,72 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       child: Material(
         type: MaterialType.transparency,
         child: ListView.separated(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        itemCount: items.length,
-        separatorBuilder: (_, _) => Divider(
-          height: 0.5,
-          indent: 14,
-          endIndent: 14,
-          color: scheme.outlineVariant.withValues(alpha: 0.4),
-        ),
-        itemBuilder: (ctx, i) {
-          final cmd = items[i];
-          final name = cmd['name']?.toString() ?? '';
-          final desc = cmd['description']?.toString() ?? '';
-          return InkWell(
-            onTap: () async {
-              if (name == 'mode' || name == 'permissions') {
-                input.clear();
-                await chooseProfile();
-              } else if (name == 'plan') {
-                await _handleClientSlashCommand('/plan');
-              } else if (name == 'model') {
-                input.clear();
-                await chooseModel();
-              } else {
-                final text = '/$name';
-                input.value = TextEditingValue(
-                  text: text,
-                  selection: TextSelection.collapsed(offset: text.length),
-                );
-              }
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              child: Row(
-                children: [
-                  Text(
-                    '/$name',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.primary,
-                    ),
-                  ),
-                  if (desc.isNotEmpty) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        desc,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: scheme.onSurfaceVariant,
-                        ),
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          itemCount: items.length,
+          separatorBuilder: (_, _) => Divider(
+            height: 0.5,
+            indent: 14,
+            endIndent: 14,
+            color: scheme.outlineVariant.withValues(alpha: 0.4),
+          ),
+          itemBuilder: (ctx, i) {
+            final cmd = items[i];
+            final name = cmd['name']?.toString() ?? '';
+            final desc = cmd['description']?.toString() ?? '';
+            return InkWell(
+              onTap: () async {
+                if (name == 'mode' || name == 'permissions') {
+                  input.clear();
+                  await chooseProfile();
+                } else if (name == 'plan') {
+                  await _handleClientSlashCommand('/plan');
+                } else if (name == 'model') {
+                  input.clear();
+                  await chooseModel();
+                } else {
+                  final text = '/$name';
+                  input.value = TextEditingValue(
+                    text: text,
+                    selection: TextSelection.collapsed(offset: text.length),
+                  );
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      '/$name',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.primary,
                       ),
                     ),
+                    if (desc.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          desc,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
         ),
       ),
     );
@@ -1420,8 +1478,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Widget _buildComposer(BuildContext c, Task? active, ColorScheme scheme) {
     final isDark = Theme.of(c).brightness == Brightness.dark;
     final isEn = Localizations.localeOf(c).languageCode == 'en';
-    final hasContent =
-        input.text.trim().isNotEmpty || attachments.isNotEmpty;
+    final hasContent = input.text.trim().isNotEmpty || attachments.isNotEmpty;
     final expanded = inputFocused || hasContent || voiceListening;
     final cardBg = isDark ? const Color(0xFF22242C) : Colors.white;
     final borderCol = voiceListening
@@ -1455,11 +1512,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               padding: EdgeInsets.zero,
               tooltip: S.chat(c, '上传'),
               onPressed: showUploadMenu,
-              icon: Icon(
-                Icons.add,
-                size: 25,
-                color: scheme.onSurface,
-              ),
+              icon: Icon(Icons.add, size: 25, color: scheme.onSurface),
             ),
     );
 
@@ -1549,11 +1602,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       maxLines: 6,
       textAlign: TextAlign.start,
       onSubmitted: (_) => send(),
-      style: TextStyle(
-        fontSize: 16,
-        height: 1.4,
-        color: scheme.onSurface,
-      ),
+      style: TextStyle(fontSize: 16, height: 1.4, color: scheme.onSurface),
       decoration: InputDecoration(
         hintText: hintText,
         hintStyle: TextStyle(
@@ -1854,7 +1903,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Padding(
-                              padding: const EdgeInsets.only(left: 6, bottom: 6),
+                              padding: const EdgeInsets.only(
+                                left: 6,
+                                bottom: 6,
+                              ),
                               child: Text(
                                 isEn ? 'Recent chats' : '最近对话',
                                 style: Theme.of(c).textTheme.labelSmall
@@ -2191,7 +2243,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 style: Theme.of(c).textTheme.bodyMedium,
               ),
             ],
-            if (kind == 'permission' && codeBlock != null)
+            if (kind == 'permission' && codeBlock != null) ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
@@ -2202,9 +2254,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
                 child: SelectableText(
                   codeBlock,
+                  key: Key('permission-command-$id'),
+                  maxLines: _expandedPermissionCommands.contains(id) ? null : 4,
                   style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
                 ),
               ),
+              if (codeBlock.length > 160)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    key: Key('permission-command-toggle-$id'),
+                    onPressed: () => setState(() {
+                      if (!_expandedPermissionCommands.add(id)) {
+                        _expandedPermissionCommands.remove(id);
+                      }
+                    }),
+                    icon: Icon(
+                      _expandedPermissionCommands.contains(id)
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                      size: 18,
+                    ),
+                    label: Text(
+                      S.chat(
+                        c,
+                        _expandedPermissionCommands.contains(id)
+                            ? '收起命令'
+                            : '查看完整命令',
+                      ),
+                    ),
+                  ),
+                ),
+            ],
             if (kind == 'plan') ...[
               const SizedBox(height: 6),
               Text('${p['plan'] ?? detail['plan'] ?? ''}'),
@@ -2502,6 +2583,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       key: PageStorageKey(('event', event.seq)),
       event: event,
       loadField: loadField,
+      loadFull: loadFull,
       expanded: expanded,
       footer: footer,
       replyUsage: replyUsage,
@@ -2578,11 +2660,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               child: Text(
                                 hasFinal
                                     ? (isEn
-                                        ? 'Thought process · ${turn.steps.length} steps'
-                                        : '思考过程 · ${turn.steps.length} 步')
+                                          ? 'Thought process · ${turn.steps.length} steps'
+                                          : '思考过程 · ${turn.steps.length} 步')
                                     : (isEn
-                                        ? 'Thinking · ${turn.steps.length} steps'
-                                        : '正在思考 · ${turn.steps.length} 步'),
+                                          ? 'Thinking · ${turn.steps.length} steps'
+                                          : '正在思考 · ${turn.steps.length} 步'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -2718,6 +2800,7 @@ Future<Route<void>> chatRoute({
   required String node,
   required Session session,
   required Bootstrap data,
+  bool nodeOnline = true,
   String? initialPermissionId,
 }) async {
   final prefs = await SharedPreferences.getInstance();
@@ -2727,6 +2810,7 @@ Future<Route<void>> chatRoute({
       session: session,
       initialPermissionId: initialPermissionId,
       node: node,
+      nodeOnline: nodeOnline,
       profile: data.defaultProfile(session.agent),
       agentLabel: data.agents
           .where((agent) => agent.name == session.agent)
@@ -2743,11 +2827,11 @@ Future<Route<void>> draftRoute({
   required String node,
   required String agent,
   required Bootstrap data,
+  bool nodeOnline = true,
 }) async {
   final prefs = await SharedPreferences.getInstance();
-  final initialRecents =
-      data.sessions.where((x) => x.agent == agent).toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  final initialRecents = data.sessions.where((x) => x.agent == agent).toList()
+    ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   return MaterialPageRoute<void>(
     builder: (_) => ChatScreen.draft(
       api: api,
@@ -2756,6 +2840,7 @@ Future<Route<void>> draftRoute({
           ? data.config['default_cwd'].toString().trim()
           : '~',
       node: node,
+      nodeOnline: nodeOnline,
       profile: data.defaultProfile(agent),
       agentLabel: data.agents
           .where((item) => item.name == agent)
@@ -2928,18 +3013,19 @@ class _DirectoryPickerSheetState extends State<_DirectoryPickerSheet> {
       if (!mounted) return;
       final resolved = (data['path'] as String?) ?? trimmed;
       final rawEntries = (data['entries'] as List? ?? const []).cast<Json>();
-      final dirs = rawEntries
-          .where(
-            (e) =>
-                (e['dir'] == true || e['type'] == 'dir') &&
-                !(e['name']?.toString().startsWith('.') ?? false),
-          )
-          .toList()
-        ..sort(
-          (a, b) => (a['name']?.toString() ?? '').toLowerCase().compareTo(
-            (b['name']?.toString() ?? '').toLowerCase(),
-          ),
-        );
+      final dirs =
+          rawEntries
+              .where(
+                (e) =>
+                    (e['dir'] == true || e['type'] == 'dir') &&
+                    !(e['name']?.toString().startsWith('.') ?? false),
+              )
+              .toList()
+            ..sort(
+              (a, b) => (a['name']?.toString() ?? '').toLowerCase().compareTo(
+                (b['name']?.toString() ?? '').toLowerCase(),
+              ),
+            );
       setState(() {
         _currentPath = resolved;
         _parent = (data['parent'] as String?) ?? '';
@@ -2970,124 +3056,127 @@ class _DirectoryPickerSheetState extends State<_DirectoryPickerSheet> {
         padding: EdgeInsets.only(bottom: bottomInset),
         child: SizedBox(
           height: maxH,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      S.of(context, 'working'),
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        S.of(context, 'working'),
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: S.of(context, 'cancel'),
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                  FilledButton.icon(
-                    key: const Key('draft-cwd-save'),
-                    onPressed: () => Navigator.pop(context, _field.text.trim()),
-                    icon: const Icon(Icons.check, size: 18),
-                    label: Text(S.chat(context, '确定')),
-                    style: FilledButton.styleFrom(
-                      shape: const StadiumBorder(),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                    IconButton(
+                      tooltip: S.of(context, 'cancel'),
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(context),
                     ),
-                  ),
-                ],
+                    FilledButton.icon(
+                      key: const Key('draft-cwd-save'),
+                      onPressed: () =>
+                          Navigator.pop(context, _field.text.trim()),
+                      icon: const Icon(Icons.check, size: 18),
+                      label: Text(S.chat(context, '确定')),
+                      style: FilledButton.styleFrom(
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: TextField(
-                key: const Key('draft-cwd-field'),
-                controller: _field,
-                textInputAction: TextInputAction.go,
-                onSubmitted: _browse,
-                decoration: InputDecoration(
-                  isDense: true,
-                  filled: true,
-                  prefixIcon: const Icon(Icons.folder_outlined, size: 20),
-                  suffixIcon: IconButton(
-                    tooltip: S.chat(context, '前往'),
-                    icon: const Icon(Icons.arrow_forward, size: 18),
-                    onPressed: () => _browse(_field.text),
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: TextField(
+                  key: const Key('draft-cwd-field'),
+                  controller: _field,
+                  textInputAction: TextInputAction.go,
+                  onSubmitted: _browse,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    filled: true,
+                    prefixIcon: const Icon(Icons.folder_outlined, size: 20),
+                    suffixIcon: IconButton(
+                      tooltip: S.chat(context, '前往'),
+                      icon: const Icon(Icons.arrow_forward, size: 18),
+                      onPressed: () => _browse(_field.text),
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
                   ),
                 ),
               ),
-            ),
-            Divider(height: 1, color: colors.outlineVariant),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          S.chat(context, '无法浏览目录，可在上方直接输入路径后点击确定'),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: colors.onSurfaceVariant),
-                        ),
-                      ),
-                    )
-                  : ListView(
-                      children: [
-                        if (_parent.isNotEmpty)
-                          ListTile(
-                            leading: Icon(
-                              Icons.arrow_upward,
-                              color: colors.onSurfaceVariant,
-                            ),
-                            title: Text(S.chat(context, '上一级')),
-                            subtitle: Text(
-                              _parent,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            onTap: () => _browse(_parent),
+              Divider(height: 1, color: colors.outlineVariant),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            S.chat(context, '无法浏览目录，可在上方直接输入路径后点击确定'),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: colors.onSurfaceVariant),
                           ),
-                        if (_dirs.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(28),
-                            child: Center(
-                              child: Text(
-                                S.chat(context, '空文件夹'),
-                                style: TextStyle(
-                                  color: colors.onSurfaceVariant,
+                        ),
+                      )
+                    : ListView(
+                        children: [
+                          if (_parent.isNotEmpty)
+                            ListTile(
+                              leading: Icon(
+                                Icons.arrow_upward,
+                                color: colors.onSurfaceVariant,
+                              ),
+                              title: Text(S.chat(context, '上一级')),
+                              subtitle: Text(
+                                _parent,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onTap: () => _browse(_parent),
+                            ),
+                          if (_dirs.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.all(28),
+                              child: Center(
+                                child: Text(
+                                  S.chat(context, '空文件夹'),
+                                  style: TextStyle(
+                                    color: colors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        for (final dir in _dirs)
-                          ListTile(
-                            leading: const Icon(
-                              Icons.folder_rounded,
-                              color: Color(0xFFE09F3E),
+                          for (final dir in _dirs)
+                            ListTile(
+                              leading: const Icon(
+                                Icons.folder_rounded,
+                                color: Color(0xFFE09F3E),
+                              ),
+                              title: Text(dir['name']?.toString() ?? ''),
+                              trailing: Icon(
+                                Icons.chevron_right,
+                                color: colors.onSurfaceVariant,
+                              ),
+                              onTap: () => _browse(
+                                _join(
+                                  _currentPath,
+                                  dir['name']?.toString() ?? '',
+                                ),
+                              ),
                             ),
-                            title: Text(dir['name']?.toString() ?? ''),
-                            trailing: Icon(
-                              Icons.chevron_right,
-                              color: colors.onSurfaceVariant,
-                            ),
-                            onTap: () => _browse(
-                              _join(_currentPath, dir['name']?.toString() ?? ''),
-                            ),
-                          ),
-                      ],
-                    ),
-            ),
-          ],
+                        ],
+                      ),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -3162,8 +3251,8 @@ class _AgentDetailScreenState extends State<_AgentDetailScreen> {
     final shownModel = currentModel.isNotEmpty
         ? currentModel
         : (cliDefaultModel.isNotEmpty
-            ? cliDefaultModel
-            : S.chat(context, '默认'));
+              ? cliDefaultModel
+              : S.chat(context, '默认'));
     final shownProfile = widget.getProfile();
     final mcps = (_details?['mcp'] as List? ?? const []).cast<Map>();
     final skills = (_details?['skills'] as List? ?? const []).cast<Map>();
@@ -3268,11 +3357,7 @@ class _AgentDetailScreenState extends State<_AgentDetailScreen> {
                     if (mounted) setState(() {});
                   },
                 ),
-                Divider(
-                  height: 0.5,
-                  indent: 56,
-                  color: colors.outlineVariant,
-                ),
+                Divider(height: 0.5, indent: 56, color: colors.outlineVariant),
                 ListTile(
                   leading: const Icon(Icons.shield_outlined, size: 22),
                   title: Text(S.chat(context, '默认模式')),
@@ -3316,7 +3401,8 @@ class _AgentDetailScreenState extends State<_AgentDetailScreen> {
                   Builder(
                     builder: (ctx) {
                       final errStr = '$_error';
-                      final isOldNode = errStr.contains('404') ||
+                      final isOldNode =
+                          errStr.contains('404') ||
                           errStr.toLowerCase().contains('not found');
                       final isEn =
                           Localizations.localeOf(ctx).languageCode == 'en';
@@ -3333,8 +3419,8 @@ class _AgentDetailScreenState extends State<_AgentDetailScreen> {
                         subtitle: Text(
                           isOldNode
                               ? (isEn
-                                  ? 'Upgrade this node in Settings → Devices to view MCP and Skills.'
-                                  : '请先在「设置 → 设备」中升级该服务器节点，升级后即可查看 MCP 与 Skills。')
+                                    ? 'Upgrade this node in Settings → Devices to view MCP and Skills.'
+                                    : '请先在「设置 → 设备」中升级该服务器节点，升级后即可查看 MCP 与 Skills。')
                               : errStr,
                         ),
                       );
@@ -3400,10 +3486,7 @@ class _AgentDetailScreenState extends State<_AgentDetailScreen> {
                       children: [
                         for (var i = 0; i < skills.length; i++) ...[
                           ListTile(
-                            leading: const Icon(
-                              Icons.bolt_outlined,
-                              size: 20,
-                            ),
+                            leading: const Icon(Icons.bolt_outlined, size: 20),
                             title: Text(skills[i]['name']?.toString() ?? ''),
                             subtitle:
                                 (skills[i]['description']?.toString() ?? '')
@@ -3414,8 +3497,8 @@ class _AgentDetailScreenState extends State<_AgentDetailScreen> {
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                   ),
-                            trailing: (skills[i]['source']?.toString() ?? '')
-                                    .isEmpty
+                            trailing:
+                                (skills[i]['source']?.toString() ?? '').isEmpty
                                 ? null
                                 : Text(
                                     skills[i]['source'].toString(),

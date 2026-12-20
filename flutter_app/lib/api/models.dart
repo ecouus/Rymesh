@@ -176,14 +176,12 @@ class Bootstrap {
   final List<Json> permissions;
 
   Json toSnapshotJson() {
-    final rawSessions = (raw['sessions'] as List? ?? const [])
-        .whereType<Map>()
-        .toList()
-      ..sort(
-        (a, b) => (b['updated_at']?.toString() ?? '').compareTo(
-          a['updated_at']?.toString() ?? '',
-        ),
-      );
+    final rawSessions =
+        (raw['sessions'] as List? ?? const []).whereType<Map>().toList()..sort(
+          (a, b) => (b['updated_at']?.toString() ?? '').compareTo(
+            a['updated_at']?.toString() ?? '',
+          ),
+        );
     return {
       'agents': raw['agents'] is List ? raw['agents'] : const [],
       'sessions': rawSessions.take(60).toList(),

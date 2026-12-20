@@ -57,6 +57,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "startConsole" -> startConsole(result)
+                "installApk" -> installApk(call.argument<String>("path"), result)
                 else -> result.notImplemented()
             }
         }
@@ -106,7 +107,7 @@ class MainActivity : FlutterActivity() {
         Thread {
                 try {
                     android.util.Log.i("RymeshFlutter", "Preparing console assets")
-                    installNodeBinaries()
+                    removeOldNodeBinaries()
                     android.util.Log.i("RymeshFlutter", "Starting embedded console")
                     val url = Mobile.start(filesDir.absolutePath, vaultKey())
                     android.util.Log.i("RymeshFlutter", "Embedded console started")
@@ -120,17 +121,31 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
-    private fun installNodeBinaries() {
-        val dir = File(filesDir, "data/dist")
-        val stamp = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
-        val marker = File(dir, ".installed")
-        if (marker.exists() && marker.readText() == stamp) return
-        dir.mkdirs()
-        assets.list("dist")?.forEach { name ->
-            val destination = File(dir, name.replace(Regex("\\.gzip$"), ".gz"))
-            assets.open("dist/$name").use { input -> FileOutputStream(destination).use(input::copyTo) }
+    // Older versions carried the Linux node programs and unpacked them here;
+    // nodes now download releases from GitHub, so free the space.
+    private fun removeOldNodeBinaries() {
+        File(filesDir, "data/dist").deleteRecursively()
+    }
+
+    private fun installApk(path: String?, result: MethodChannel.Result) {
+        val file = path?.let { File(it) }
+        val updates = File(filesDir, "data/update").canonicalFile
+        if (file == null || !file.canonicalFile.startsWith(updates) || !file.isFile) {
+            result.error("bad_path", "not a downloaded update", null)
+            return
         }
-        marker.writeText(stamp)
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            // The user must allow installs from Rymesh once; come back and tap again.
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:$packageName")))
+            result.success("needs_permission")
+            return
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.updates", file)
+        startActivity(Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        result.success("started")
     }
 
     private fun vaultKey(): ByteArray? {

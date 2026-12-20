@@ -31,7 +31,11 @@ void main() {
           return http.Response('', 404);
         }
         return http.Response(
-          jsonEncode({'session': {'id': 'made'}, 'events': [], 'permissions': []}),
+          jsonEncode({
+            'session': {'id': 'made'},
+            'events': [],
+            'permissions': [],
+          }),
           200,
           headers: {'content-type': 'application/json'},
         );
@@ -58,7 +62,10 @@ void main() {
 
     await tester.tap(find.byKey(const Key('draft-cwd-chip')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('draft-cwd-field')), '/work/new');
+    await tester.enterText(
+      find.byKey(const Key('draft-cwd-field')),
+      '/work/new',
+    );
     await tester.tap(find.byKey(const Key('draft-cwd-save')));
     await tester.pumpAndSettle();
     expect(find.text('new'), findsOneWidget);

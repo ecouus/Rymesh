@@ -44,7 +44,7 @@ Agent 在服务器上独立运行：关掉 App、锁屏、断网，任务都会�
 | 平台 | 文件 | 要求 |
 |---|---|---|
 | Android | `Rymesh-Android.apk` | Android 8.0 及以上，64 位 ARM |
-| Linux 节点程序 | `rymesh_linux_amd64`、`rymesh_linux_arm64` | 一般不用单独下载：App 部署服务器时会自动上传 |
+| 节点程序 | `rymesh_<linux\|darwin>_<amd64\|arm64>.gz` | 不用手动下载：服务器和 Mac 会自己下载（`rymesh update`），或由 App 推送 |
 
 **Android**：下载 APK 后直接安装，按系统提示允许“安装未知来源应用”。
 
@@ -132,10 +132,14 @@ rymesh run-task（每个任务一个独立进程，和网页服务分离）
 ```bash
 make build      # 命令行程序 ./rymesh
 make test       # go vet + go test -race
-make dist       # 各平台程序（含 App 内置的 Linux 节点程序）→ dist/
+make dist       # 各平台程序（及 .gz）→ dist/
 make android    # Android APK → dist/Rymesh-Android.apk
-make release    # 发布用的全部文件和校验值 → dist/release/
+make release    # 发布文件、SHA256SUMS 及其签名 → dist/release/（需要签名密钥，见下）
 ```
+
+发布文件带签名：`make release` 用 `~/.config/rymesh/release-signing.key`（或 `$RYMESH_RELEASE_KEY`）的 ed25519 私钥给 `SHA256SUMS` 签名，公钥写在 `internal/update/sums.go`。上传 `make release` 末尾列出的全部文件。
+
+设置 → 设备页显示每台服务器的版本与“可升级”标记，升级时由服务器自己从 GitHub 下载（在 GitHub / gh-proxy.com / gh-proxy.org 中自动选最快的，可用 `RYMESH_UPDATE_MIRRORS` 替换镜像），旧程序保留为 `rymesh.prev`，新版起不来会自动回滚；设置 → 关于 → 检查更新 以同样方式更新 App。
 
 Android 需要 Flutter、Java 17 或更新版本、Android SDK（API 36）/ NDK 和 gomobile：
 

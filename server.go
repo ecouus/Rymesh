@@ -64,6 +64,7 @@ type Server struct {
 	// other request. The client falls back to polling on 503.
 	streamSem chan struct{}
 	terms     *termManager // shells for the terminal view (terminal.go)
+	upd       updateState  // newest GitHub release (hubupdate.go)
 }
 
 func newServer(cfg *config.Config, cfgPath string, st *store.Store, logger *log.Logger, bindAddrs []string) *Server {
@@ -86,6 +87,12 @@ func newServer(cfg *config.Config, cfgPath string, st *store.Store, logger *log.
 	s.imp = importer.NewImporter(st, logger, cfg.ImportExcludeRoots, cfg.ImportHistoryLimit)
 	s.routes()
 	s.rotateTicket()
+	// One-time shrink of tool output stored before the size cap existed.
+	go func() {
+		if err := st.CompactLargeEvents(logger.Printf); err != nil {
+			logger.Printf("compact tool events: %v", err)
+		}
+	}()
 	return s
 }
 
@@ -138,6 +145,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/sessions/{id}", s.authed(s.handleDeleteSession))
 	m.HandleFunc("GET /api/sessions/{id}/events", s.authed(s.handleEvents))
 	m.HandleFunc("GET /api/sessions/{id}/events/{seq}", s.authed(s.handleEvent))
+	m.HandleFunc("GET /api/sessions/{id}/events/{seq}/full", s.authed(s.handleEventFull))
 	m.HandleFunc("POST /api/sessions/{id}/messages", s.authed(s.handleCreateMessage))
 	m.HandleFunc("GET /api/sessions/{id}/stream", s.authed(s.handleStream))
 
@@ -169,6 +177,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/devices/{id}/test", s.authed(s.handleDeviceTest))
 	m.HandleFunc("POST /api/devices/{id}/trust", s.authed(s.handleDeviceTrust))
 	m.HandleFunc("POST /api/devices/{id}/deploy", s.authed(s.handleDeviceDeploy))
+	m.HandleFunc("GET /api/update/latest", s.authed(s.handleUpdateLatest))
+	m.HandleFunc("POST /api/update/app", s.authed(s.handleAppUpdate))
 	m.HandleFunc("GET /api/ssh/hosts", s.authed(s.handleSSHHosts))
 	m.HandleFunc("POST /api/devices/{id}/install-key", s.authed(s.handleInstallKey))
 	m.HandleFunc("GET /api/keys", s.authed(s.handleListKeys))
@@ -882,6 +892,68 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"event": e})
+}
+
+// handleEventFull returns the untruncated payload of a tool event whose stored
+// copy was cut to a preview (store.CapEventPayload). The original is re-read on
+// this machine from a path the program recorded itself: the session's native
+// transcript (validated to lie inside the agent's history directory) or the
+// task's events.jsonl under the data dir. Nothing in the request names a path.
+func (s *Server) handleEventFull(w http.ResponseWriter, r *http.Request) {
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "无效的事件序号")
+		return
+	}
+	sid := r.PathValue("id")
+	e, err := s.store.GetEvent(sid, seq)
+	if err != nil {
+		writeErr(w, 404, "事件不存在")
+		return
+	}
+	var p map[string]any
+	_ = json.Unmarshal(e.Payload, &p)
+	if t, _ := p["truncated"].(bool); !t || (e.Kind != "tool" && e.Kind != "tool_result") {
+		writeErr(w, 400, "该事件没有被截断")
+		return
+	}
+	id := util.Str(p["id"])
+	unavailable := func() { writeErr(w, 404, "原始输出已不可用（原生记录已被删除或无法定位）") }
+	if id == "" {
+		unavailable()
+		return
+	}
+	var full map[string]any
+	if strings.HasPrefix(e.TaskID, "import-") {
+		sess, serr := s.store.GetSession(sid)
+		if serr != nil {
+			writeErr(w, 404, "会话不存在")
+			return
+		}
+		st := store.ParseImportState(sess.Meta)
+		full, err = s.imp.FullPayload(sess.Agent, sess.NativeID, st.Path, e.Kind, id)
+	} else {
+		if !store.ValidID(e.TaskID) {
+			unavailable()
+			return
+		}
+		t, terr := s.store.GetTask(e.TaskID)
+		if terr != nil || t.SessionID != sid {
+			unavailable()
+			return
+		}
+		path := filepath.Join(s.config().DataDir, "tasks", e.TaskID, "events.jsonl")
+		full, err = ingest.FullPayloadFromLog(path, t.Agent, e.Kind, id)
+	}
+	if err != nil || full == nil {
+		if errors.Is(err, importer.ErrForbiddenPath) {
+			writeErr(w, 403, "原始记录路径不在允许范围内")
+			return
+		}
+		unavailable()
+		return
+	}
+	writeJSON(w, 200, map[string]any{"seq": e.Seq, "kind": e.Kind, "payload": full})
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

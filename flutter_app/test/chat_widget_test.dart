@@ -126,6 +126,60 @@ void main() {
     expect(find.text('full body'), findsOneWidget);
   });
 
+  testWidgets('truncated tool output offers the full text, or an error', (
+    tester,
+  ) async {
+    Future<void> open(Future<Map<String, dynamic>> Function(int) load) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EventTile(
+              event: ev(7, 'tool_result', {
+                'id': 'toolu_1',
+                'output': 'head preview',
+                'truncated': true,
+                'truncated_fields': ['output'],
+                'full_size': 300000,
+              }),
+              expanded: true,
+              loadFull: load,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('head preview'), findsWidgets);
+      expect(find.textContaining('293 KB'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('show-full-output')));
+      await tester.pumpAndSettle();
+    }
+
+    await open((seq) async {
+      expect(seq, 7);
+      return {'output': 'line1\nline2 full'};
+    });
+    expect(find.text('line2 full'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await open((_) async => throw Exception('HTTP 404'));
+    expect(find.textContaining('no longer available'), findsOneWidget);
+  });
+
+  testWidgets('ClaudeBridge startup check is shown as status, not stderr', (
+    tester,
+  ) async {
+    const line = '✓ [headless] 路由器代理 · VMISS Inc. [hosting] · 38.207.166.117';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EventTile(event: ev(10, 'stderr', {'text': line})),
+        ),
+      ),
+    );
+    expect(find.text(line), findsOneWidget);
+    expect(find.text('Agent stderr'), findsNothing);
+  });
+
   testWidgets(
     'renders message, usage, result and terminal status without raw labels',
     (tester) async {

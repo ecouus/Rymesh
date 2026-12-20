@@ -145,6 +145,10 @@ func (s *testSSHServer) serve(c net.Conn, cfg *ssh.ServerConfig) {
 					code := 0
 					if err := cmd.Run(); err != nil {
 						code = 1
+						var ee *exec.ExitError
+						if errors.As(err, &ee) {
+							code = ee.ExitCode()
+						}
 					}
 					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ C uint32 }{uint32(code)}))
 					ch.Close()

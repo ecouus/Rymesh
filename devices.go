@@ -22,6 +22,7 @@ import (
 
 	"rymesh/internal/config"
 	"rymesh/internal/sshconn"
+	"rymesh/internal/update"
 	"rymesh/internal/util"
 )
 
@@ -436,6 +437,7 @@ func (s *Server) handleDeviceDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
+	ctx = withDeployEvents(ctx, func(e update.Event) { send("progress", eventView(e)) })
 	updated, err := s.deployNode(ctx, n, func(msg string) { send("progress", map[string]any{"text": msg}) })
 	if err != nil {
 		send("failed", map[string]any{"error": err.Error()})
@@ -465,28 +467,25 @@ func (s *Server) deployNode(ctx context.Context, n config.NodeConfig, emit func(
 			return n, err
 		}
 	}
-	bin, gz, src, err := nodeBinary(goos, goarch, s.config().DataDir)
+	// An install that exists is upgraded in place (the node downloads the new
+	// version itself, or the hub pushes it); only a bare server gets the
+	// program uploaded and `node setup` run.
+	kind := ""
+	if out, _ := s.ssh.Run(ctx, n, `if [ -f /etc/rymesh/config.json ]; then echo system; elif [ -f "$HOME/.rymesh/config.json" ]; then echo user; fi`, nil); strings.TrimSpace(out) != "" {
+		kind = strings.TrimSpace(out)
+	}
+	if kind != "" {
+		if _, err := s.upgradeInstalled(ctx, n, goos, goarch, emit); err != nil {
+			return n, err
+		}
+		return s.pairInstalled(ctx, n, kind, emit)
+	}
+	bin, gz, src, err := s.nodeProgramToPush(ctx, goos, goarch, emit)
 	if err != nil {
 		return n, err
 	}
-	// A compressed program goes over the wire as it is and is unpacked on the
-	// server; only a server without gzip gets it unpacked here.
-	unpack := "cat"
-	if gz {
-		if out, _ := s.ssh.Run(ctx, n, `command -v gzip >/dev/null && echo yes`, nil); strings.TrimSpace(out) == "yes" {
-			unpack = "gzip -dc"
-		} else if bin, err = gunzip(bin); err != nil {
-			return n, fmt.Errorf("解压 %s 失败：%w", src, err)
-		}
-	}
-	emit(fmt.Sprintf("上传程序：%s/%s，%.1f MB（%s）", goos, goarch, float64(len(bin))/(1<<20), src))
-	up := `set -e; D="$HOME/.rymesh/bin"; mkdir -p "$D"; ` + unpack + ` > "$D/rymesh.new"; ` +
-		`chmod 755 "$D/rymesh.new"; mv -f "$D/rymesh.new" "$D/rymesh"; "$D/rymesh" version`
-	if out, err := s.ssh.Run(ctx, n, up, bin); err != nil {
-		return n, fmt.Errorf("上传失败：%s", strings.TrimSpace(out+" "+err.Error()))
-	}
-	if out, _ := s.ssh.Run(ctx, n, `[ -f /etc/rymesh/config.json ] && echo system`, nil); strings.TrimSpace(out) == "system" {
-		return s.adoptSystemNode(ctx, n, emit)
+	if err := s.uploadProgram(ctx, n, bin, gz, src, goos, goarch, "rymesh", emit); err != nil {
+		return n, err
 	}
 	token := ""
 	if out, err := s.ssh.Run(ctx, n, `C="$HOME/.rymesh/config.json"; [ -f "$C" ] && "$HOME/.rymesh/bin/rymesh" node token --config "$C" 2>/dev/null`, nil); err == nil {
@@ -568,24 +567,52 @@ sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$C" | head -1`
 	}
 	emit("验证连接")
 	for i := 0; i < 5; i++ {
-		if v := probeNode(ctx, n, s.transportFor(n)); v.Online {
+		v := probeNode(ctx, n, s.transportFor(n))
+		if !v.Online {
+			time.Sleep(time.Second)
+			continue
+		}
+		target := s.upgradeTarget(ctx)
+		if compareVersions(v.Version, target) >= 0 {
 			emit(fmt.Sprintf("完成：Mac 上的 Rymesh 版本 %s", v.Version))
 			return n, true, nil
 		}
-		time.Sleep(time.Second)
+		emit(fmt.Sprintf("Mac 上的 Rymesh 是 %s，可升级到 %s", v.Version, target))
+		un, _ := s.ssh.Run(ctx, n, "uname -s -m", nil)
+		goos, goarch := parseUname(un)
+		managed, err := s.upgradeInstalled(ctx, n, goos, goarch, emit)
+		if err != nil {
+			return n, true, err
+		}
+		if managed {
+			return n, true, nil
+		}
+		emit("验证连接")
+		for j := 0; j < 20; j++ {
+			if v := probeNode(ctx, n, s.transportFor(n)); v.Online {
+				emit(fmt.Sprintf("完成：Mac 上的 Rymesh 版本 %s", v.Version))
+				return n, true, nil
+			}
+			time.Sleep(time.Second)
+		}
+		return n, true, errors.New("Mac 已升级，但通过 SSH 隧道访问失败")
 	}
 	return n, true, errors.New("已取得令牌，但连不上 Mac 上的 Rymesh：请确认 Mac 上的 Rymesh 应用正在运行")
 }
 
-// adoptSystemNode takes over a server-wide install (`rymesh install`:
-// /etc/rymesh, a systemd unit) instead of starting a second node next to
-// it, which would fight it for the port. It keeps that install's config and
-// port, adds a node token, and upgrades its binary in place (the previous one
-// is kept as <binary>.prev). Running agent tasks survive the restart.
-func (s *Server) adoptSystemNode(ctx context.Context, n config.NodeConfig, emit func(string)) (config.NodeConfig, error) {
-	const cfg = "/etc/rymesh/config.json"
-	emit(fmt.Sprintf("检测到服务器上的系统级安装（%s），接管并升级它", cfg))
-	out, err := s.ssh.Run(ctx, n, `"$HOME/.rymesh/bin/rymesh" node token --config `+cfg+` 2>/dev/null`, nil)
+// pairInstalled takes the token and port of an install that is already on the
+// server (user-level, or `rymesh install` under /etc/rymesh), keeping its
+// config. If the node does not answer after the upgrade (it was stopped), it
+// is started again with `node setup`.
+func (s *Server) pairInstalled(ctx context.Context, n config.NodeConfig, kind string, emit func(string)) (config.NodeConfig, error) {
+	cfg := `"$HOME/.rymesh/config.json"`
+	if kind == "system" {
+		cfg = "/etc/rymesh/config.json"
+		emit(fmt.Sprintf("检测到服务器上的系统级安装（%s），沿用它的配置", cfg))
+	} else {
+		emit("检测到已安装的节点，沿用它的令牌")
+	}
+	out, err := s.ssh.Run(ctx, n, findNodeBin+`[ -n "$B" ] || B="$HOME/.rymesh/bin/rymesh"; "$B" node token --config `+cfg+` 2>/dev/null`, nil)
 	token := strings.TrimSpace(out)
 	if err != nil || token == "" {
 		return n, fmt.Errorf("读取节点令牌失败（需要能写 %s）：%s", cfg, strings.TrimSpace(out))
@@ -595,32 +622,29 @@ func (s *Server) adoptSystemNode(ctx context.Context, n config.NodeConfig, emit 
 	if port == 0 {
 		port = config.DefaultPort
 	}
-	emit("升级系统服务的程序并重启（运行中的任务不受影响）")
-	const swap = `set -e
-BIN=$(systemctl show -p ExecStart --value rymesh | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
-[ -n "$BIN" ] || BIN=/usr/local/bin/rymesh
-cp -p "$BIN" "$BIN.prev" 2>/dev/null || true
-install -m 0755 "$HOME/.rymesh/bin/rymesh" "$BIN"
-systemctl restart rymesh
-echo "$BIN"`
-	if out, err := s.ssh.Run(ctx, n, swap, nil); err != nil {
-		return n, fmt.Errorf("升级系统服务失败（需要 root）：%s", strings.TrimSpace(out))
-	} else {
-		emit(fmt.Sprintf("已升级 %s（旧程序保存为 .prev）", strings.TrimSpace(out)))
-	}
 	n, err = s.updateDevice(n.ID, func(d *config.NodeConfig) { d.Token, d.RemotePort = token, port })
 	if err != nil {
 		return n, err
 	}
 	emit("验证连接")
-	for i := 0; i < 15; i++ {
-		if v := probeNode(ctx, n, s.transportFor(n)); v.Online {
-			emit(fmt.Sprintf("完成：节点版本 %s", v.Version))
-			return n, nil
+	for round := 0; round < 2; round++ {
+		for i := 0; i < 8; i++ {
+			if v := probeNode(ctx, n, s.transportFor(n)); v.Online {
+				emit(fmt.Sprintf("完成：节点版本 %s", v.Version))
+				return n, nil
+			}
+			time.Sleep(time.Second)
 		}
-		time.Sleep(time.Second)
+		if round == 0 && kind == "user" {
+			emit("节点没有响应，重新启动节点服务")
+			cmd := fmt.Sprintf(`"$HOME/.rymesh/bin/rymesh" node setup --token %s --port %d --name %s`,
+				shellQuote(token), port, shellQuote(n.Name))
+			if out, err := s.ssh.Run(ctx, n, loginShell(cmd), nil); err != nil {
+				return n, fmt.Errorf("节点启动失败：%s", strings.TrimSpace(out))
+			}
+		}
 	}
-	return n, errors.New("系统服务已升级，但通过 SSH 隧道访问失败")
+	return n, errors.New("节点已升级，但通过 SSH 隧道访问失败")
 }
 
 func newNodeToken() (string, error) {

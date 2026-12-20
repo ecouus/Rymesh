@@ -15,6 +15,7 @@ class AppState extends ChangeNotifier {
     node = value;
     notifyListeners();
   }
+
   ThemeMode themeMode = ThemeMode.system;
   bool keepAliveService = false;
 
@@ -38,6 +39,7 @@ class AppState extends ChangeNotifier {
       }
     }
   }
+
   Future<void> setThemeMode(ThemeMode value) async {
     themeMode = value;
     notifyListeners();

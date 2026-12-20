@@ -9,6 +9,7 @@ import '../../state/app_state.dart';
 import '../strings.dart';
 import '../theme.dart';
 import '../widgets/home_hero.dart';
+import '../widgets/link_indicator.dart';
 import '../widgets/liquid_glass_nav.dart';
 import '../widgets/motion.dart';
 import 'chat_screen.dart';
@@ -27,9 +28,14 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   Bootstrap? bootstrap;
   List<Node> nodes = [];
+  List<String> _agentOrder = [];
   String? current;
   Object? failure;
   bool loading = true;
+  // Connection state of the current node. Starts as `connecting` so the UI
+  // never flashes "offline" before the first live check has finished.
+  NodeLink _link = NodeLink.connecting;
+  Timer? _linkTimer;
   bool _officeRefreshing = false;
   bool discovered = false;
   bool searching = false;
@@ -41,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final ValueNotifier<double> _pageProgress = ValueNotifier<double>(0.0);
   List<Json> pendingApprovals = [];
   Timer? approvalTimer;
+  Timer? _deviceStatusTimer;
 
   @override
   void initState() {
@@ -59,7 +66,24 @@ class _HomeScreenState extends State<HomeScreen> {
     approvalTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       refreshApprovals();
       if (tabIndex == 1 && current != null) refreshBootstrap(current!);
+      refreshDevices(probe: false);
     });
+    _deviceStatusTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      refreshDevices();
+    });
+  }
+
+  void _setLink(NodeLink link) {
+    _linkTimer?.cancel();
+    _linkTimer = null;
+    if (link == NodeLink.connecting) {
+      _linkTimer = Timer(kNodeLinkTimeout, () {
+        if (mounted && _link == NodeLink.connecting) {
+          setState(() => _link = NodeLink.offline);
+        }
+      });
+    }
+    if (_link != link) setState(() => _link = link);
   }
 
   Future<void> refreshApprovals() async {
@@ -85,16 +109,22 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> refreshDevices() async {
+  Future<void> refreshDevices({bool probe = true}) async {
     final version = loadVersion;
     try {
-      final listing = await widget.state.api!.nodes();
+      final listing = await widget.state.api!.nodes(fast: !probe);
       if (!mounted || version != loadVersion) return;
       setState(() => nodes = listing.nodes);
       if (!loading && listing.resolve(current ?? '') != current) await load();
     } catch (_) {
       // Keep the last device list available while the hub is unreachable.
     }
+  }
+
+  Future<void> _loadAgentOrder(String node) async {
+    final prefs = await SharedPreferences.getInstance();
+    final order = prefs.getStringList('agent_order:$node') ?? const <String>[];
+    if (mounted && current == node) setState(() => _agentOrder = order);
   }
 
   void selectTab(int index, {bool animatePage = true}) {
@@ -113,7 +143,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
-    if (prev == 2 && index != 2) refreshDevices();
+    if (prev == 2 && index != 2) {
+      refreshDevices();
+      _loadAgentOrder(current ?? 'local');
+    }
     if (index == 1 && current != null) refreshBootstrap(current!);
   }
 
@@ -129,6 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
       failure = null;
       bootstrap = null;
     });
+    _setLink(NodeLink.connecting);
     try {
       final listing = await api.nodes();
       if (!mounted || version != loadVersion) return;
@@ -144,7 +178,10 @@ class _HomeScreenState extends State<HomeScreen> {
         nodes = listing.nodes;
         current = id;
       });
-      if (id == null) return;
+      if (id == null) {
+        _setLink(NodeLink.offline);
+        return;
+      }
       widget.state.setNode(id);
       final prefs = await SharedPreferences.getInstance();
       if (!mounted || version != loadVersion) return;
@@ -165,15 +202,22 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
       final result = await api.bootstrap(node: id);
+      final savedOrder =
+          prefs.getStringList('agent_order:$id') ?? const <String>[];
       if (id != 'local') _persistSnapshot(id, result);
       if (mounted && version == loadVersion) {
+        _setLink(NodeLink.online);
         setState(() {
           bootstrap = result;
+          _agentOrder = savedOrder;
         });
         await refreshApprovals();
       }
     } catch (e) {
-      if (mounted && version == loadVersion) setState(() => failure = e);
+      if (mounted && version == loadVersion) {
+        _setLink(NodeLink.offline);
+        setState(() => failure = e);
+      }
     } finally {
       if (mounted && version == loadVersion) setState(() => loading = false);
     }
@@ -189,9 +233,16 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final fresh = await widget.state.api!.bootstrap(node: node);
       if (node != 'local') _persistSnapshot(node, fresh);
-      if (mounted && current == node) setState(() => bootstrap = fresh);
+      if (mounted && current == node) {
+        _setLink(NodeLink.online);
+        setState(() => bootstrap = fresh);
+      }
     } catch (_) {
-      // Keep the list we already have if the refresh fails.
+      // Keep the list we already have if the refresh fails. If we were
+      // online, retry (the periodic refresh) for a while before going red.
+      if (mounted && current == node && _link == NodeLink.online) {
+        _setLink(NodeLink.connecting);
+      }
     }
   }
 
@@ -201,6 +252,7 @@ class _HomeScreenState extends State<HomeScreen> {
       node: node,
       agent: agent,
       data: data,
+      nodeOnline: _link != NodeLink.offline,
     );
     if (mounted) await Navigator.push(context, route);
     await refreshBootstrap(node);
@@ -218,6 +270,7 @@ class _HomeScreenState extends State<HomeScreen> {
       session: session,
       data: data,
       initialPermissionId: initialPermissionId,
+      nodeOnline: _link != NodeLink.offline,
     );
     if (mounted) await Navigator.push(context, route);
     await refreshBootstrap(node);
@@ -253,14 +306,28 @@ class _HomeScreenState extends State<HomeScreen> {
     _pageController.dispose();
     _pageProgress.dispose();
     approvalTimer?.cancel();
+    _deviceStatusTimer?.cancel();
+    _linkTimer?.cancel();
     super.dispose();
   }
 
   List<Widget> _roster(BuildContext c, Bootstrap b) {
     final q = query.toLowerCase();
-    final agents = b.agents.where((a) => a.available).toList();
+    final agents = b.agents.where((a) => a.available).toList()
+      ..sort((a, other) {
+        final first = _agentOrder.indexOf(a.name);
+        final second = _agentOrder.indexOf(other.name);
+        return (first < 0 ? 1 << 20 : first).compareTo(
+          second < 0 ? 1 << 20 : second,
+        );
+      });
     final sessions = [...b.sessions]
       ..sort((x, y) => y.updatedAt.compareTo(x.updatedAt));
+    final visibleAgents = agents
+        .where(
+          (a) => q.isEmpty || '${a.label} ${a.name}'.toLowerCase().contains(q),
+        )
+        .toList();
     return [
       if (searching)
         Padding(
@@ -275,14 +342,38 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-      for (final a in agents.where(
-        (a) => q.isEmpty || '${a.label} ${a.name}'.toLowerCase().contains(q),
-      ))
-        _AgentRow(
-          agent: a,
-          latest: sessions.where((x) => x.agent == a.name).firstOrNull,
-          onTap: loading ? null : () => openDraft(a.name, current!, b),
-        ),
+      if (q.isEmpty && visibleAgents.length > 1)
+        ReorderableListView.builder(
+          key: const Key('home-agent-order'),
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          buildDefaultDragHandles: false,
+          itemCount: visibleAgents.length,
+          onReorderItem: (oldIndex, newIndex) =>
+              _reorderAgents(visibleAgents, oldIndex, newIndex),
+          proxyDecorator: (child, index, animation) =>
+              Material(color: Colors.transparent, elevation: 0, child: child),
+          itemBuilder: (context, index) {
+            final a = visibleAgents[index];
+            return ReorderableDelayedDragStartListener(
+              key: ValueKey('home-agent-${a.name}'),
+              index: index,
+              child: _AgentRow(
+                agent: a,
+                latest: sessions.where((x) => x.agent == a.name).firstOrNull,
+                onTap: loading ? null : () => openDraft(a.name, current!, b),
+                reorderable: true,
+              ),
+            );
+          },
+        )
+      else
+        for (final a in visibleAgents)
+          _AgentRow(
+            agent: a,
+            latest: sessions.where((x) => x.agent == a.name).firstOrNull,
+            onTap: loading ? null : () => openDraft(a.name, current!, b),
+          ),
       if (q.isNotEmpty)
         for (final x in sessions.where(
           (x) => '${x.title} ${x.cwd}'.toLowerCase().contains(q),
@@ -294,147 +385,188 @@ class _HomeScreenState extends State<HomeScreen> {
     ];
   }
 
+  Future<void> _reorderAgents(
+    List<Agent> ordered,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final names = ordered.map((agent) => agent.name).toList();
+    if (oldIndex < 0 ||
+        oldIndex >= names.length ||
+        newIndex < 0 ||
+        newIndex >= names.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final moved = names.removeAt(oldIndex);
+    names.insert(newIndex, moved);
+    final allNames = [
+      ..._agentOrder.where((name) => !names.contains(name)),
+      ...names,
+    ];
+    setState(() => _agentOrder = allNames);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('agent_order:${current ?? 'local'}', allNames);
+  }
+
   Widget _deviceSwitcher(
     BuildContext c,
     Bootstrap? b,
     Node? selected, {
     bool primary = true,
   }) => MenuAnchor(
-        onOpen: refreshDevices,
-        menuChildren: [
-          if (nodes.isEmpty)
-            MenuItemButton(child: Text(S.of(c, 'noDevices'))),
-          for (final n in nodes)
-            MenuItemButton(
-              onPressed: () => load(n.id),
-              leadingIcon: Icon(
-                n.id == current ? Icons.check : Icons.circle,
-                size: 14,
-                color: n.online ? Colors.green : Colors.grey,
-              ),
-              child: Text(
-                n.online || n.raw['checking'] == true
-                    ? (n.id == 'local' ? S.of(c, 'thisConsole') : n.name)
-                    : '${n.name} · ${S.of(c, 'offline')}',
-              ),
-            ),
-          MenuItemButton(
-            onPressed: openSettings,
-            child: Text(S.of(c, 'manageDevices')),
+    onOpen: refreshDevices,
+    menuChildren: [
+      if (nodes.isEmpty) MenuItemButton(child: Text(S.of(c, 'noDevices'))),
+      for (final n in nodes)
+        MenuItemButton(
+          onPressed: () => load(n.id),
+          leadingIcon: Icon(
+            n.id == current ? Icons.check : Icons.circle,
+            size: 14,
+            color: n.id == current
+                ? (_link == NodeLink.online
+                      ? Colors.green
+                      : _link == NodeLink.offline
+                      ? Colors.red
+                      : Colors.grey)
+                : (n.online ? Colors.green : Colors.grey),
           ),
-          if (current != null && b != null) ...[
-            MenuItemButton(
-              key: const Key('home-terminal-button'),
-              leadingIcon: const Icon(Icons.terminal, size: 18),
-              onPressed: () => Navigator.push(
-                c,
-                MaterialPageRoute<void>(
-                  builder: (_) => TerminalScreen(
-                    api: widget.state.api!,
-                    node: current!,
-                    cwd: (b.config['default_cwd']?.toString().trim().isNotEmpty ?? false)
-                        ? b.config['default_cwd'].toString().trim()
-                        : '~',
-                    sessionId: 'server',
-                  ),
-                ),
+          child: Text(
+            (n.id == current
+                    ? _link != NodeLink.offline
+                    : n.online || n.raw['checking'] == true)
+                ? (n.id == 'local' ? S.of(c, 'thisConsole') : n.name)
+                : '${n.name} · ${S.of(c, 'offline')}',
+          ),
+        ),
+      MenuItemButton(
+        onPressed: openSettings,
+        child: Text(S.of(c, 'manageDevices')),
+      ),
+      if (current != null && b != null) ...[
+        MenuItemButton(
+          key: const Key('home-terminal-button'),
+          leadingIcon: const Icon(Icons.terminal, size: 18),
+          onPressed: () => Navigator.push(
+            c,
+            MaterialPageRoute<void>(
+              builder: (_) => TerminalScreen(
+                api: widget.state.api!,
+                node: current!,
+                cwd:
+                    (b.config['default_cwd']?.toString().trim().isNotEmpty ??
+                        false)
+                    ? b.config['default_cwd'].toString().trim()
+                    : '~',
+                sessionId: 'server',
               ),
-              child: Text(S.chat(c, '终端')),
             ),
-            MenuItemButton(
-              key: const Key('home-files-button'),
-              leadingIcon: const Icon(Icons.folder_open, size: 18),
-              onPressed: () => Navigator.push(
-                c,
-                MaterialPageRoute<void>(
-                  builder: (_) => FilesScreen(
-                    api: widget.state.api!,
-                    node: current!,
-                    initialPath: (b.config['default_cwd']?.toString().trim().isNotEmpty ?? false)
-                        ? b.config['default_cwd'].toString().trim()
-                        : '~',
-                  ),
-                ),
+          ),
+          child: Text(S.chat(c, '终端')),
+        ),
+        MenuItemButton(
+          key: const Key('home-files-button'),
+          leadingIcon: const Icon(Icons.folder_open, size: 18),
+          onPressed: () => Navigator.push(
+            c,
+            MaterialPageRoute<void>(
+              builder: (_) => FilesScreen(
+                api: widget.state.api!,
+                node: current!,
+                initialPath:
+                    (b.config['default_cwd']?.toString().trim().isNotEmpty ??
+                        false)
+                    ? b.config['default_cwd'].toString().trim()
+                    : '~',
               ),
-              child: Text(S.chat(c, '浏览文件')),
             ),
-          ],
-        ],
-        builder: (context, controller, child) {
-          final dark = Theme.of(c).brightness == Brightness.dark;
-          final darkGlass = !primary || dark;
-          return Align(
-            alignment: Alignment.centerLeft,
-            widthFactor: primary ? null : 1.0,
-            heightFactor: 1.0,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(100),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    key: primary
-                        ? const Key('device-switcher')
-                        : const Key('office-device-switcher'),
+          ),
+          child: Text(S.chat(c, '浏览文件')),
+        ),
+      ],
+    ],
+    builder: (context, controller, child) {
+      final dark = Theme.of(c).brightness == Brightness.dark;
+      final darkGlass = !primary || dark;
+      return Align(
+        alignment: Alignment.centerLeft,
+        widthFactor: primary ? null : 1.0,
+        heightFactor: 1.0,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(100),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: primary
+                    ? const Key('device-switcher')
+                    : const Key('office-device-switcher'),
+                borderRadius: BorderRadius.circular(100),
+                onTap: () =>
+                    controller.isOpen ? controller.close() : controller.open(),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(15, 8, 10, 8),
+                  decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(100),
-                    onTap: () => controller.isOpen
-                        ? controller.close()
-                        : controller.open(),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(15, 8, 10, 8),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(100),
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: darkGlass
-                              ? const [Color(0xA8242C38), Color(0x8F181E27)]
-                              : const [Color(0xD8FFFFFF), Color(0xB8ECEFF1)],
-                        ),
-                        border: Border.all(
-                          color: darkGlass
-                              ? Colors.white.withValues(alpha: 0.28)
-                              : Colors.black.withValues(alpha: 0.10),
-                          width: 1.0,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              selected == null || selected.id == 'local'
-                                  ? S.of(c, 'thisConsole')
-                                  : selected.name,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: darkGlass
-                                    ? Colors.white
-                                    : Theme.of(c).colorScheme.onSurface,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            Icons.expand_more,
-                            size: 18,
-                            color: darkGlass
-                                ? Colors.white.withValues(alpha: 0.85)
-                                : Theme.of(c).colorScheme.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: darkGlass
+                          ? const [Color(0xA8242C38), Color(0x8F181E27)]
+                          : const [Color(0xD8FFFFFF), Color(0xB8ECEFF1)],
+                    ),
+                    border: Border.all(
+                      color: darkGlass
+                          ? Colors.white.withValues(alpha: 0.28)
+                          : Colors.black.withValues(alpha: 0.10),
+                      width: 1.0,
                     ),
                   ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          selected == null || selected.id == 'local'
+                              ? S.of(c, 'thisConsole')
+                              : selected.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: darkGlass
+                                ? Colors.white
+                                : Theme.of(c).colorScheme.onSurface,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      LinkIndicator(
+                        link: _link,
+                        spinnerColor: darkGlass
+                            ? Colors.white70
+                            : Theme.of(c).colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.expand_more,
+                        size: 18,
+                        color: darkGlass
+                            ? Colors.white.withValues(alpha: 0.85)
+                            : Theme.of(c).colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          );
-        },
+          ),
+        ),
       );
+    },
+  );
 
   Widget _chatTab(BuildContext c, Bootstrap? b, Node? selected, bool showHero) {
     final isEmpty =
@@ -522,10 +654,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 24),
                       child: Text('$failure', textAlign: TextAlign.center),
                     ),
-                    TextButton(
-                      onPressed: load,
-                      child: Text(S.of(c, 'retry')),
-                    ),
+                    TextButton(onPressed: load, child: Text(S.of(c, 'retry'))),
                   ],
                 ],
               ),
@@ -533,7 +662,17 @@ class _HomeScreenState extends State<HomeScreen> {
           else
             ListView(
               padding: const EdgeInsets.only(top: 4, bottom: 112),
-              children: _roster(c, b),
+              children: [
+                if (selected != null && _link == NodeLink.offline)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                    child: Text(
+                      S.of(c, '节点离线'),
+                      style: TextStyle(color: Theme.of(c).colorScheme.error),
+                    ),
+                  ),
+                ..._roster(c, b),
+              ],
             ),
         ],
       ),
@@ -550,16 +689,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Widget _officeStatusPill(BuildContext c, {required bool online}) {
+  Widget _officeStatusPill(BuildContext c, {required NodeLink link}) {
+    final online = link == NodeLink.online;
     final isZh = Localizations.localeOf(c).languageCode == 'zh';
     final label = _officeRefreshing
         ? (isZh ? '刷新中' : 'Syncing')
+        : link == NodeLink.connecting
+        ? S.of(c, 'connecting')
         : online
         ? (isZh ? '已连接' : 'Connected')
         : S.of(c, 'offline');
-    final dotColor = online
-        ? const Color(0xFF34D399)
-        : const Color(0xFF9CA3AF);
+    final dotColor = online ? const Color(0xFF34D399) : const Color(0xFFEF4444);
     return ClipRRect(
       borderRadius: BorderRadius.circular(100),
       child: BackdropFilter(
@@ -587,7 +727,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (_officeRefreshing)
+                  if (_officeRefreshing || link == NodeLink.connecting)
                     const SizedBox(
                       width: 10,
                       height: 10,
@@ -638,7 +778,7 @@ class _HomeScreenState extends State<HomeScreen> {
         OfficeScreen(
           active: tabIndex == 1,
           nodeId: current,
-          nodeOnline: selected?.online ?? (b != null),
+          nodeOnline: _link != NodeLink.offline,
           loading: loading,
           bootstrap: b,
           topInset: MediaQuery.paddingOf(c).top + 100,
@@ -669,10 +809,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: _deviceSwitcher(c, b, selected, primary: false),
                   ),
                   const SizedBox(width: 8),
-                  _officeStatusPill(
-                    c,
-                    online: selected?.online ?? (b != null),
-                  ),
+                  _officeStatusPill(c, link: _link),
                 ],
               ),
             ),
@@ -765,10 +902,12 @@ class _AgentRow extends StatelessWidget {
     required this.agent,
     required this.latest,
     required this.onTap,
+    this.reorderable = false,
   });
   final Agent agent;
   final Session? latest;
   final VoidCallback? onTap;
+  final bool reorderable;
   @override
   Widget build(BuildContext c) {
     final colors = Theme.of(c).colorScheme;
@@ -811,7 +950,9 @@ class _AgentRow extends StatelessWidget {
                               fontSize: 13,
                               height: 18 / 13,
                               color: colors.onSurfaceVariant,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ],
@@ -834,6 +975,14 @@ class _AgentRow extends StatelessWidget {
                   ],
                 ),
               ),
+              if (reorderable)
+                Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: Icon(
+                    Icons.drag_handle,
+                    color: colors.onSurfaceVariant.withValues(alpha: .65),
+                  ),
+                ),
             ],
           ),
         ),

@@ -77,7 +77,7 @@ func clientMain(args []string) int {
 		exe, _ = filepath.EvalSymlinks(exe)
 		base := filepath.Dir(*configPath)
 		_ = os.WriteFile(filepath.Join(base, clientBinFile), []byte(exe+"\n"), 0o600)
-		if running := runningBuild(cfg.Port); running != "" && (running != buildID() || serviceUsesOther(exe)) {
+		if running := runningBuild(cfg.Port); running != "" && (running != buildID() || serviceUsesOther(exe) || runningOlderThan(cfg.Port, exe)) {
 			fmt.Println(T("正在运行的控制台不是当前这个程序，正在切换…"))
 			stopClientService(base)
 		}
@@ -151,7 +151,7 @@ func stopClientService(base string) {
 			_ = os.Remove(unit)
 		}
 	}
-	stopDetached(base)
+	stopLocalConsole(base, readPort(base))
 	// launchd stops its job asynchronously; wait for the port to free up.
 	for i := 0; i < 100 && runningBuild(readPort(base)) != ""; i++ {
 		time.Sleep(200 * time.Millisecond)
@@ -183,6 +183,29 @@ func serviceUsesOther(exe string) bool {
 	}
 	b, err := os.ReadFile(file)
 	return err == nil && !strings.Contains(string(b), want)
+}
+
+// runningOlderThan reports whether the console on port started before exe was
+// last written: a program replaced on disk (make build, an update) while an
+// old process runs on. Consoles that fingerprinted the file only when asked
+// then claim to be "this build"; the start time gives them away.
+func runningOlderThan(port int, exe string) bool {
+	st, err := os.Stat(exe)
+	if err != nil {
+		return false
+	}
+	c := &http.Client{Timeout: 2 * time.Second, Transport: nodeTransport}
+	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/api/health", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var h struct {
+		StartedAt string `json:"started_at"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&h)
+	t, err := time.Parse(time.RFC3339Nano, h.StartedAt)
+	return err == nil && t.Add(2*time.Second).Before(st.ModTime())
 }
 
 // runningBuild reports the build of the service on port, "" if none answers.

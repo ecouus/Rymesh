@@ -736,7 +736,7 @@ func (s *Store) InsertEvent(e *Event) (bool, error) {
 	}
 	res, err := s.execNotify(`INSERT OR IGNORE INTO events
 		(session_id,task_id,task_seq,sub,ts,kind,payload) VALUES (?,?,?,?,?,?,?)`,
-		e.SessionID, e.TaskID, e.TaskSeq, e.Sub, e.TS, e.Kind, string(e.Payload))
+		e.SessionID, e.TaskID, e.TaskSeq, e.Sub, e.TS, e.Kind, string(CapEventPayload(e.Kind, e.Payload)))
 	if err != nil {
 		return false, err
 	}

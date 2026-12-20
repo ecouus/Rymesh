@@ -91,6 +91,10 @@ func Main() {
 		os.Exit(nodeMain(os.Args[2:]))
 	case "client":
 		os.Exit(clientMain(os.Args[2:]))
+	case "update":
+		os.Exit(updateMain(os.Args[2:]))
+	case "release":
+		os.Exit(releaseMain(os.Args[2:])) // maintainers only: signing releases
 	case "tasks":
 		os.Exit(tasksMain(os.Args[2:]))
 	case "cancel":
@@ -118,6 +122,7 @@ func help() {
 用法:
   rymesh client              在本机启动后台控制台（首次自动配置）
   rymesh node setup ...      在本机安装/升级节点（通常由客户端通过 SSH 自动执行）
+  rymesh update [--version]  从 GitHub 下载新版并升级本机节点（校验签名，失败自动回滚）
   rymesh node token|add|list 管理节点令牌与远程设备
   rymesh install [选项]      在服务器上生成配置、安装 systemd、开机自启并启动
   rymesh serve               前台运行控制台服务（systemd 使用）
@@ -184,6 +189,7 @@ func serveMain(args []string) int {
 		logger.Printf("invalid listen address: %v", err)
 		return 1
 	}
+	buildID() // fingerprint now: the file on disk may be replaced while this runs
 	srv := newServer(cfg, *configPath, st, logger, addrs)
 	srv.warmNodes()
 
@@ -238,6 +244,9 @@ func serveMain(args []string) int {
 	pidPath := pidFilePath(addrs)
 	_ = os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644)
 	defer os.Remove(pidPath)
+	// Next to the config, so `rymesh client stop` / `rymesh update` can find
+	// this process however it was started (see localproc.go).
+	defer recordServePID(filepath.Dir(*configPath))()
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)

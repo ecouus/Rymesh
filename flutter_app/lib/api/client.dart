@@ -157,12 +157,8 @@ class RymeshApi {
     body: {},
     hub: true,
   );
-  Future<Json> reorderDevices(List<String> ids) => _request(
-    'PUT',
-    '/api/devices/order',
-    body: {'ids': ids},
-    hub: true,
-  );
+  Future<Json> reorderDevices(List<String> ids) =>
+      _request('PUT', '/api/devices/order', body: {'ids': ids}, hub: true);
   Future<Json> testDevice(String id) => _request(
     'POST',
     '/api/devices/${Uri.encodeComponent(id)}/test',
@@ -181,17 +177,27 @@ class RymeshApi {
     body: {'password': password},
     hub: true,
   );
-  Stream<Json> deployDevice(String id) async* {
-    final request =
-        http.Request(
-            'POST',
-            _uri('/api/devices/${Uri.encodeComponent(id)}/deploy'),
-          )
-          ..headers.addAll({
-            'Accept': 'text/event-stream',
-            if (_cookie != null) 'Cookie': _cookie!,
-            if (csrf.isNotEmpty) 'X-CSRF-Token': csrf,
-          });
+  Stream<Json> deployDevice(String id) =>
+      _postStream('/api/devices/${Uri.encodeComponent(id)}/deploy');
+
+  /// The newest GitHub release as the console sees it: current, latest, error.
+  Future<Json> latestRelease({bool refresh = false}) => _request(
+    'GET',
+    '/api/update/latest${refresh ? '?refresh=1' : ''}',
+    hub: true,
+  );
+
+  /// Downloads the newest app (verified by the console) and ends with a
+  /// `done` event holding `path`, or `up_to_date`.
+  Stream<Json> downloadAppUpdate() => _postStream('/api/update/app');
+
+  Stream<Json> _postStream(String path) async* {
+    final request = http.Request('POST', _uri(path))
+      ..headers.addAll({
+        'Accept': 'text/event-stream',
+        if (_cookie != null) 'Cookie': _cookie!,
+        if (csrf.isNotEmpty) 'X-CSRF-Token': csrf,
+      });
     final response = await _client.send(request);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final body = await response.stream.bytesToString();
@@ -259,8 +265,9 @@ class RymeshApi {
     hub: true,
   );
 
-  Future<NodeList> nodes() async =>
-      NodeList.fromJson(await _request('GET', '/api/nodes?fast=1', hub: true));
+  Future<NodeList> nodes({bool fast = true}) async => NodeList.fromJson(
+    await _request('GET', '/api/nodes${fast ? '?fast=1' : ''}', hub: true),
+  );
   Future<void> useNode(String id) async {
     await _request(
       'POST',
@@ -368,12 +375,8 @@ class RymeshApi {
     node: node,
   );
 
-  Future<Json> rescanAgents({String node = 'local'}) => _request(
-    'POST',
-    '/api/agents/rescan',
-    body: const {},
-    node: node,
-  );
+  Future<Json> rescanAgents({String node = 'local'}) =>
+      _request('POST', '/api/agents/rescan', body: const {}, node: node);
 
   Future<Json> saveSessionSettings(
     String id,
@@ -568,6 +571,17 @@ class RymeshApi {
       node: node,
     );
     return ConversationEvent.fromJson(Json.from(data['event'] as Map));
+  }
+
+  /// Untruncated payload of a tool event whose stored copy is a preview.
+  /// Throws (404) when the node can no longer find the original.
+  Future<Json> eventFull(String id, int seq, {String node = 'local'}) async {
+    final data = await _request(
+      'GET',
+      '/api/sessions/${Uri.encodeComponent(id)}/events/$seq/full',
+      node: node,
+    );
+    return Json.from(data['payload'] as Map);
   }
 
   Future<({List<ConversationEvent> events, bool hasMore})> eventsPage(

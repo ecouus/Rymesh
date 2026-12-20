@@ -31,6 +31,14 @@ android {
 
     sourceSets["main"].jniLibs.srcDir("libs")
 
+    // Phones only: plugins (the barcode scanner) also ship x86 and 32-bit
+    // ARM libraries that abiFilters does not remove from their AARs.
+    packaging {
+        jniLibs {
+            excludes += listOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**", "lib/armeabi/**")
+        }
+    }
+
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {

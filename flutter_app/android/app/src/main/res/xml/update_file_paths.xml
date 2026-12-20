@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Where the embedded console stores a downloaded app update. -->
+    <files-path name="updates" path="data/update/" />
+</paths>

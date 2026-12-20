@@ -417,6 +417,80 @@ func (p *Pool) Run(ctx context.Context, n config.NodeConfig, cmd string, stdin [
 	return out.String(), err
 }
 
+// RunStream is Run, but also hands every complete output line to onLine as
+// it arrives, and reports the command's exit status (-1 if it did not run to
+// an exit, e.g. the connection failed).
+func (p *Pool) RunStream(ctx context.Context, n config.NodeConfig, cmd string, stdin []byte, onLine func(string)) (out string, code int, err error) {
+	c, err := p.client(ctx, n)
+	if err != nil {
+		return "", -1, err
+	}
+	sess, err := c.NewSession()
+	if err != nil {
+		return "", -1, err
+	}
+	defer sess.Close()
+	if stdin != nil {
+		sess.Stdin = bytes.NewReader(stdin)
+	}
+	var buf lockedBuffer
+	lw := &lineWriter{buf: &buf, onLine: onLine}
+	sess.Stdout, sess.Stderr = lw, lw
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(cmd) }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		_ = sess.Signal(ssh.SIGTERM)
+		err = ctx.Err()
+	}
+	lw.flush()
+	code = 0
+	if err != nil {
+		code = -1
+		var ee *ssh.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitStatus()
+		}
+	}
+	return buf.String(), code, err
+}
+
+type lineWriter struct {
+	mu     sync.Mutex
+	buf    *lockedBuffer
+	part   []byte
+	onLine func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf.Write(p)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.part = append(w.part, p...)
+	for {
+		i := bytes.IndexByte(w.part, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.part[:i]), "\r")
+		w.part = w.part[i+1:]
+		if w.onLine != nil && line != "" {
+			w.onLine(line)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if line := strings.TrimSpace(string(w.part)); line != "" && w.onLine != nil {
+		w.onLine(line)
+	}
+	w.part = nil
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

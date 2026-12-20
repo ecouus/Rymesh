@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const Version = "1.0.1"
+const Version = "1.0.2"
 
 func FileExists(p string) bool {
 	_, err := os.Stat(p)

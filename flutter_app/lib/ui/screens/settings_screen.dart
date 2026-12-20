@@ -5,13 +5,16 @@ import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../api/client.dart';
 import '../../api/models.dart';
 import '../../state/app_state.dart';
+import '../../state/update.dart';
 import '../strings.dart';
 import '../theme.dart';
 import '../widgets/chrome.dart';
@@ -36,12 +39,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<Json> get detected =>
       (inventory['detected'] as List? ?? []).cast<Json>();
   List<Json> devices = [], keys = [], hosts = [];
+  List<String> _agentOrder = [];
   bool loading = true;
   String? failure;
   String? _checkingUpdateAgent;
   String? _checkedSuccessAgent;
   String _loadedNode = '';
   int _loadVersion = 0;
+  String? _latestRelease;
+  Map<String, String> _nodeVersions = {};
+  bool _checkingApp = false;
   RymeshApi get api => widget.state.api!;
   String t(String key) => S.of(context, key);
 
@@ -51,6 +58,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadedNode = widget.state.node;
     widget.state.addListener(_onAppStateChanged);
     load();
+    _loadAgentOrder();
   }
 
   void _onAppStateChanged() {
@@ -58,6 +66,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (widget.state.node != _loadedNode) {
       _loadedNode = widget.state.node;
       load();
+      _loadAgentOrder();
     }
   }
 
@@ -83,6 +92,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         hosts = values[3] as List<Json>;
         loading = false;
       });
+      unawaited(_loadVersions());
     } catch (e) {
       if (mounted && version == _loadVersion) {
         setState(() {
@@ -90,6 +100,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
           loading = false;
         });
       }
+    }
+  }
+
+  /// Each server's version and the newest release, for the upgrade badges.
+  /// Failures are quiet: the page works without them.
+  Future<void> _loadVersions() async {
+    try {
+      final list = await api.nodes();
+      if (mounted) {
+        setState(() {
+          _nodeVersions = {
+            for (final n in list.nodes)
+              if ((n.raw['version'] ?? '').toString().isNotEmpty)
+                n.id: n.raw['version'].toString(),
+          };
+        });
+      }
+    } catch (_) {}
+    try {
+      final r = await api.latestRelease();
+      final latest = (r['latest'] ?? '').toString();
+      if (mounted && latest.isNotEmpty) setState(() => _latestRelease = latest);
+    } catch (_) {}
+  }
+
+  Future<void> _loadAgentOrder() async {
+    final node = widget.state.node;
+    final prefs = await SharedPreferences.getInstance();
+    final order = prefs.getStringList('agent_order:$node') ?? const <String>[];
+    if (mounted && node == widget.state.node) {
+      setState(() => _agentOrder = order);
     }
   }
 
@@ -213,11 +254,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 vertical: 14,
               ),
             );
-            Widget div() => Divider(
-              height: 0.5,
-              indent: 16,
-              color: colors.outlineVariant,
-            );
+            Widget div() =>
+                Divider(height: 0.5, indent: 16, color: colors.outlineVariant);
             return _grouped(
               Scaffold(
                 appBar: AppBar(
@@ -232,7 +270,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           shape: const StadiumBorder(),
                           padding: const EdgeInsets.symmetric(horizontal: 18),
                         ),
-                        child: Text(S.of(ctx, device == null ? 'create' : 'save')),
+                        child: Text(
+                          S.of(ctx, device == null ? 'create' : 'save'),
+                        ),
                       ),
                     ),
                   ],
@@ -575,6 +615,136 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return true;
   }
 
+  /// "v1.0.1" and, when a newer release exists, an "upgrade available" badge.
+  Widget _versionLine(String id) {
+    final v = _nodeVersions[id];
+    if (v == null) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    final newer = upgradeAvailable(_latestRelease, v);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('v$v', key: Key('device-version-$id')),
+          if (newer)
+            Container(
+              key: Key('device-upgrade-badge-$id'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: colors.tertiaryContainer,
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text(
+                '${t('upgradeAvailable')} → $_latestRelease',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onTertiaryContainer,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Checks GitHub (through the console) for a newer app; on Android offers to
+  /// download it, verified, and hand it to the package installer.
+  Future<void> checkAppUpdate(String current) async {
+    setState(() => _checkingApp = true);
+    String latest;
+    try {
+      final r = await api.latestRelease(refresh: true);
+      latest = (r['latest'] ?? '').toString();
+      if (latest.isEmpty) {
+        throw StateError(tr((r['error'] ?? t('updateCheckFailed')).toString()));
+      }
+      if (mounted) setState(() => _latestRelease = latest);
+    } finally {
+      if (mounted) setState(() => _checkingApp = false);
+    }
+    if (!mounted) return;
+    if (!upgradeAvailable(latest, current)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(t('upToDate'))));
+      return;
+    }
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      await confirm(t('checkUpdate'), '${t('upgradeAvailable')} → $latest');
+      return;
+    }
+    if (!await confirm(
+      t('checkUpdate'),
+      '${t('upgradeAvailable')} → $latest\n${t('appUpdateNote')}',
+    ) || !mounted) {
+      return;
+    }
+    final progress = ValueNotifier<double?>(null);
+    final lines = ValueNotifier<String>(t('updateStarting'));
+    String? path;
+    Object? error;
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: Text(t('checkUpdate')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ValueListenableBuilder<String>(
+                valueListenable: lines,
+                builder: (_, v, _) => Text(v),
+              ),
+              ValueListenableBuilder<double?>(
+                valueListenable: progress,
+                builder: (_, v, _) => Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: LinearProgressIndicator(
+                    key: const Key('app-update-progress'),
+                    value: v,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    try {
+      await for (final e in api.downloadAppUpdate()) {
+        if (e['event'] == 'failed') {
+          throw StateError(tr((e['error'] ?? '').toString()));
+        }
+        final total = (e['total'] as num?)?.toDouble() ?? 0;
+        final done = (e['done'] as num?)?.toDouble() ?? 0;
+        if (e['stage'] == 'download' && total > 0) {
+          progress.value = done < total ? done / total : null;
+        }
+        final text = tr((e['text'] ?? '').toString());
+        if (text.isNotEmpty) lines.value = text;
+        if (e['event'] == 'done') path = e['path']?.toString();
+      }
+    } catch (e) {
+      error = e;
+    }
+    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    await dialog;
+    progress.dispose();
+    lines.dispose();
+    if (error != null) throw error;
+    if (path == null || !mounted) return;
+    final result = await installApk(path);
+    if (mounted && result == 'needs_permission') {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(t('allowInstallNote'))));
+    }
+  }
+
   Future<void> deploy(String id, Json probe) async {
     final installed = probe['installed']?.toString() ?? '';
     final online = (probe['node'] as Map?)?['online'] == true;
@@ -589,11 +759,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ].join('\n');
     if (!await confirm(title, detail) || !mounted) return;
     final log = <String>[t('deployStarting')];
+    // Download progress (0..1) of the new program, null when not downloading.
+    final progress = ValueNotifier<double?>(null);
     final stream = api.deployDevice(id).map((event) {
+      final total = (event['total'] as num?)?.toDouble() ?? 0;
+      final done = (event['done'] as num?)?.toDouble() ?? 0;
+      progress.value = event['stage'] == 'download' && total > 0 && done < total
+          ? done / total
+          : null;
       final line = event['event'] == 'done'
           ? t('deployDone')
           : tr((event['text'] ?? event['error'] ?? '').toString());
-      log.add(line);
+      if (line.isNotEmpty) log.add(line);
       return line;
     });
     await showDialog<void>(
@@ -608,11 +785,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: AlertDialog(
               title: Text(title),
               scrollable: true,
-              content: SelectableText(
-                [
-                  ...log,
-                  if (snapshot.hasError) errorText(snapshot.error!),
-                ].join('\n'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectableText(
+                    [
+                      ...log,
+                      if (snapshot.hasError) errorText(snapshot.error!),
+                    ].join('\n'),
+                  ),
+                  ValueListenableBuilder<double?>(
+                    valueListenable: progress,
+                    builder: (_, value, _) => value == null
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: LinearProgressIndicator(
+                              key: const Key('deploy-progress'),
+                              value: value,
+                            ),
+                          ),
+                  ),
+                ],
               ),
               actions: [
                 TextButton(
@@ -625,6 +820,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         },
       ),
     );
+    progress.dispose();
     if (mounted) await load();
   }
 
@@ -1020,12 +1216,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onRefresh: onRefresh ?? load,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    16,
-                    16,
-                    hideBack ? 104 : 16,
-                  ),
+                  padding: EdgeInsets.fromLTRB(16, 16, 16, hideBack ? 104 : 16),
                   children: _spaced(children()),
                 ),
               ),
@@ -1118,7 +1309,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ),
   );
 
-  Widget _agentCard(Map agent) {
+  Widget _agentCard(Map agent, {bool reorderable = false}) {
     final colors = Theme.of(context).colorScheme;
     final name = (agent['name'] ?? '').toString();
     final label = (agent['label'] ?? name).toString();
@@ -1152,10 +1343,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           Text(
             k,
-            style: TextStyle(
-              fontSize: 13,
-              color: colors.onSurfaceVariant,
-            ),
+            style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -1180,6 +1368,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
         leading: RymeshTheme.agentGlyph(context, name, size: 38),
+        trailing: reorderable
+            ? Icon(Icons.drag_handle, color: colors.onSurfaceVariant)
+            : null,
         title: Row(
           children: [
             Flexible(
@@ -1214,10 +1405,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 version,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colors.onSurfaceVariant,
-                ),
+                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
               ),
         children: [
           Divider(height: 1, thickness: 0.6, color: colors.outlineVariant),
@@ -1508,17 +1696,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
       devices.insert(newIndex, moved);
     });
     try {
-      await api.reorderDevices([
-        for (final d in devices) d['id'].toString(),
-      ]);
+      await api.reorderDevices([for (final d in devices) d['id'].toString()]);
     } catch (e) {
       await load();
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
       }
     }
+  }
+
+  Future<void> _reorderAgents(
+    List<Map> ordered,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    if (oldIndex < 0 ||
+        oldIndex >= ordered.length ||
+        newIndex < 0 ||
+        newIndex >= ordered.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final list = [...ordered];
+    final moved = list.removeAt(oldIndex);
+    list.insert(newIndex, moved);
+    final names = list.map((agent) => agent['name'].toString()).toList();
+    setState(() => _agentOrder = names);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('agent_order:${widget.state.node}', names);
   }
 
   List<Widget> _pageChildren(String page) {
@@ -1533,6 +1739,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             buildDefaultDragHandles: false,
             itemCount: devices.length,
             onReorderItem: _reorderDevices,
+            proxyDecorator: (child, index, animation) => ClipRRect(
+              borderRadius: BorderRadius.circular(RymeshTheme.groupRadius),
+              child: Material(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                elevation: 3,
+                child: child,
+              ),
+            ),
             itemBuilder: (context, i) {
               final d = devices[i];
               return ReorderableDelayedDragStartListener(
@@ -1541,8 +1755,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Card(
                   child: ListTile(
                     title: Text(d['name'].toString()),
-                    subtitle: Text(
-                      '${d['ssh_user'] ?? ''}@${d['ssh_host'] ?? ''}${(d['ssh_port'] != null && d['ssh_port'] != 22) ? ':${d['ssh_port']}' : ''}',
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${d['ssh_user'] ?? ''}@${d['ssh_host'] ?? ''}${(d['ssh_port'] != null && d['ssh_port'] != 22) ? ':${d['ssh_port']}' : ''}',
+                        ),
+                        _versionLine(d['id'].toString()),
+                      ],
                     ),
                     trailing: PopupMenuButton<String>(
                       onSelected: (v) {
@@ -1560,6 +1780,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           });
                         }
                       },
+                      icon: const Icon(Icons.more_vert),
                       itemBuilder: (_) => [
                         if (d['transport'] == 'ssh')
                           PopupMenuItem(
@@ -1720,9 +1941,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
               if (m['available'] == true) return 1;
               return 2;
             }
+
             return rank(a).compareTo(rank(b));
           });
-        return [for (final agent in list) _agentCard(agent as Map)];
+        if (_agentOrder.isNotEmpty) {
+          list.sort((a, b) {
+            final ai = _agentOrder.indexOf((a as Map)['name'].toString());
+            final bi = _agentOrder.indexOf((b as Map)['name'].toString());
+            return (ai < 0 ? 1 << 20 : ai).compareTo(bi < 0 ? 1 << 20 : bi);
+          });
+        }
+        return [
+          if (list.length > 1)
+            ReorderableListView.builder(
+              key: const Key('settings-agent-order'),
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              itemCount: list.length,
+              onReorderItem: (oldIndex, newIndex) =>
+                  _reorderAgents(list.cast<Map>(), oldIndex, newIndex),
+              proxyDecorator: (child, index, animation) => ClipRRect(
+                borderRadius: BorderRadius.circular(RymeshTheme.groupRadius),
+                child: Material(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  elevation: 3,
+                  child: child,
+                ),
+              ),
+              itemBuilder: (context, index) {
+                final agent = list[index] as Map;
+                return ReorderableDelayedDragStartListener(
+                  key: ValueKey('settings-agent-${agent['name']}'),
+                  index: index,
+                  child: _agentCard(agent, reorderable: true),
+                );
+              },
+            )
+          else
+            for (final agent in list) _agentCard(agent as Map),
+        ];
       }(),
       'general' => [
         ListTile(
@@ -1790,9 +2048,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ];
 
   Future<void> upgradeAllDevices() async {
-    final sshDevices = devices
-        .where((d) => d['transport'] == 'ssh')
-        .toList();
+    final sshDevices = devices.where((d) => d['transport'] == 'ssh').toList();
     if (sshDevices.isEmpty || !mounted) return;
     final isEn = Localizations.localeOf(context).languageCode == 'en';
     final names = sshDevices.map((d) => d['name'].toString()).join('、');
@@ -1824,7 +2080,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             if (event['event'] == 'done') {
               emit('✓ $name — ${t('deployDone')}');
             } else {
-              final txt = tr((event['text'] ?? event['error'] ?? '').toString());
+              final txt = tr(
+                (event['text'] ?? event['error'] ?? '').toString(),
+              );
               if (txt.isNotEmpty) emit('  $txt');
             }
           }
@@ -2054,10 +2312,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _info(t('accessAddress'), accessUri),
           div,
           _info(t('version'), version),
-          if (uptimeStr != null) ...[
-            div,
-            _info(t('uptime'), uptimeStr),
-          ],
+          div,
+          ListTile(
+            key: const Key('check-app-update'),
+            dense: true,
+            title: Text(t('checkUpdate')),
+            subtitle: _latestRelease == null
+                ? null
+                : Text(
+                    upgradeAvailable(_latestRelease, version)
+                        ? '${t('upgradeAvailable')} → $_latestRelease'
+                        : t('upToDate'),
+                  ),
+            trailing: _checkingApp
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update_alt, size: 20),
+            onTap: _checkingApp ? null : () => report(() => checkAppUpdate(version)),
+          ),
+          if (uptimeStr != null) ...[div, _info(t('uptime'), uptimeStr)],
         ],
       ),
       const SizedBox(height: 4),
@@ -2080,9 +2356,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              isEn
-                                  ? 'Diagnostics copied'
-                                  : '已复制节点运行诊断信息',
+                              isEn ? 'Diagnostics copied' : '已复制节点运行诊断信息',
                             ),
                           ),
                         );

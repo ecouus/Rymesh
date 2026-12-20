@@ -541,7 +541,7 @@ func (s *Store) AppendImportedEvents(sessionID, taskID string, seq int64, evs []
 		seq++
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO events
 			(session_id,task_id,task_seq,sub,ts,kind,payload) VALUES (?,?,?,?,?,?,?)`,
-			sessionID, taskID, seq, 0, e.TS, e.Kind, string(p)); err != nil {
+			sessionID, taskID, seq, 0, e.TS, e.Kind, string(CapEventPayload(e.Kind, p))); err != nil {
 			return seq, err
 		}
 	}
@@ -601,7 +601,7 @@ func (s *Store) ReplaceImportedEvents(sessionID, taskID string, evs []ImportedEv
 		seq++
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO events
 			(session_id,task_id,task_seq,sub,ts,kind,payload) VALUES (?,?,?,?,?,?,?)`,
-			sessionID, taskID, seq, 0, e.TS, e.Kind, string(p)); err != nil {
+			sessionID, taskID, seq, 0, e.TS, e.Kind, string(CapEventPayload(e.Kind, p))); err != nil {
 			return seq, err
 		}
 	}

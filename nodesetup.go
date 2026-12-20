@@ -2,6 +2,8 @@ package console
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -347,6 +349,17 @@ func xmlEsc(s string) string {
 // replacing the one recorded in node.pid.
 // stopDetached stops the background process started by startDetached, if any.
 func stopDetached(base string) {
+	if runtime.GOOS == "darwin" {
+		plist := filepath.Join(base, "detached.plist")
+		if _, err := os.Stat(plist); err == nil {
+			target := "gui/" + strconv.Itoa(os.Getuid()) + "/" + detachedLabel(base)
+			_ = exec.Command("launchctl", "bootout", target).Run()
+			for i := 0; i < 50 && exec.Command("launchctl", "print", target).Run() == nil; i++ {
+				time.Sleep(100 * time.Millisecond)
+			}
+			_ = os.Remove(plist)
+		}
+	}
 	pidPath := filepath.Join(base, "node.pid")
 	b, err := os.ReadFile(pidPath)
 	if err != nil {
@@ -363,9 +376,87 @@ func stopDetached(base string) {
 	_ = os.Remove(pidPath)
 }
 
+func detachedLabel(base string) string {
+	sum := sha256.Sum256([]byte(filepath.Clean(base)))
+	return "com.rymesh.detached." + hex.EncodeToString(sum[:4])
+}
+
+func detachedPlistBody(label, exe, cfgPath, home, path, logPath string, env []string) string {
+	var extra strings.Builder
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasPrefix(k, "RYMESH_") {
+			continue
+		}
+		fmt.Fprintf(&extra, "<key>%s</key><string>%s</string>", xmlEsc(k), xmlEsc(v))
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>%s</string>
+  <key>ProgramArguments</key>
+  <array><string>%s</string><string>serve</string><string>--config</string><string>%s</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>HOME</key><string>%s</string><key>PATH</key><string>%s</string>%s</dict>
+  <key>WorkingDirectory</key><string>%s</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><false/>
+  <key>AbandonProcessGroup</key><true/>
+  <key>StandardOutPath</key><string>%s</string>
+  <key>StandardErrorPath</key><string>%s</string>
+</dict>
+</plist>
+`, label, xmlEsc(exe), xmlEsc(cfgPath), xmlEsc(home), xmlEsc(path), extra.String(), xmlEsc(home), xmlEsc(logPath), xmlEsc(logPath))
+}
+
+// startDetachedMacGUI launches the detached console inside the user's logged-in
+// Aqua session (gui/<uid>) when invoked over SSH on macOS. Processes spawned
+// directly in an SSH session cannot read the macOS Login Keychain, which causes
+// CLIs that store OAuth tokens there (such as Claude Code) to appear logged out.
+// The plist lives under base (not ~/Library/LaunchAgents) with KeepAlive=false,
+// so it never auto-starts at login and stays out of Login Items.
+func startDetachedMacGUI(exe, cfgPath, base, path string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	if os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_CLIENT") == "" {
+		return false
+	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	if exec.Command("launchctl", "print", domain).Run() != nil {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	if err := os.MkdirAll(filepath.Join(base, "log"), 0o700); err != nil {
+		return false
+	}
+	label := detachedLabel(base)
+	plist := filepath.Join(base, "detached.plist")
+	logPath := filepath.Join(base, "log", "node.out")
+	body := detachedPlistBody(label, exe, cfgPath, home, path, logPath, os.Environ())
+	if err := os.WriteFile(plist, []byte(body), 0o600); err != nil {
+		return false
+	}
+	target := domain + "/" + label
+	_ = exec.Command("launchctl", "bootout", target).Run()
+	for i := 0; i < 50 && exec.Command("launchctl", "print", target).Run() == nil; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := exec.Command("launchctl", "bootstrap", domain, plist).Run(); err != nil {
+		_ = os.Remove(plist)
+		return false
+	}
+	return true
+}
+
 func startDetached(exe, cfgPath, base string) error {
 	pidPath := filepath.Join(base, "node.pid")
 	stopDetached(base)
+	path := servicePath()
+	if startDetachedMacGUI(exe, cfgPath, base, path) {
+		return nil
+	}
 	logf, err := os.OpenFile(filepath.Join(base, "log", "node.out"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
@@ -377,7 +468,7 @@ func startDetached(exe, cfgPath, base string) error {
 	// Started by the Mac app (or anything launched from Finder) this process
 	// has only the system directories on PATH; the agents live where the
 	// user's shell puts them (nvm, Homebrew, ~/.local/bin).
-	cmd.Env = withEnv(os.Environ(), "PATH", servicePath())
+	cmd.Env = withEnv(os.Environ(), "PATH", path)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

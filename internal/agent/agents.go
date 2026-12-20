@@ -91,7 +91,27 @@ func RunBrief(timeout time.Duration, name string, args ...string) (string, error
 	return strings.TrimSpace(string(out)), err
 }
 
+func isExecutableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
 func (a *AgentSet) lookBinary(name string) (string, error) {
+	// 1. Explicit per-agent environment override (e.g. RYMESH_CLAUDE_BIN).
+	if envBin := strings.TrimSpace(os.Getenv("RYMESH_" + strings.ToUpper(name) + "_BIN")); isExecutableFile(envBin) {
+		return envBin, nil
+	}
+	// 2. Per-user local wrapper override (~/.config/rymesh/agent-bins/<name>),
+	//    works consistently across interactive shells, launchd, and systemd.
+	if a.homeDir != "" {
+		override := filepath.Join(a.homeDir, ".config", "rymesh", "agent-bins", name)
+		if isExecutableFile(override) {
+			return override, nil
+		}
+	}
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
@@ -111,7 +131,7 @@ func (a *AgentSet) lookBinary(name string) (string, error) {
 		candidates = append(candidates, nvm...)
 	}
 	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+		if isExecutableFile(c) {
 			return c, nil
 		}
 	}

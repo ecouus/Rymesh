@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -172,5 +173,34 @@ func TestCodexReplyTokensPerSecond(t *testing.T) {
 	timing.interrupted = true
 	if got := timing.tokensPerSecond(usage); got != 0 {
 		t.Fatalf("interrupted turn reported %v tok/s", got)
+	}
+}
+
+func TestLookBinaryOverrides(t *testing.T) {
+	home := t.TempDir()
+	wrapperDir := filepath.Join(home, ".config", "rymesh", "agent-bins")
+	if err := os.MkdirAll(wrapperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(wrapperDir, "claude")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &AgentSet{homeDir: home}
+	t.Setenv("RYMESH_CLAUDE_BIN", "")
+	got, err := a.lookBinary("claude")
+	if err != nil || got != wrapper {
+		t.Fatalf("lookBinary(claude) = (%q, %v), want %q", got, err, wrapper)
+	}
+
+	envBin := filepath.Join(home, "custom-claude")
+	if err := os.WriteFile(envBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RYMESH_CLAUDE_BIN", envBin)
+	got, err = a.lookBinary("claude")
+	if err != nil || got != envBin {
+		t.Fatalf("lookBinary(claude) with env = (%q, %v), want %q", got, err, envBin)
 	}
 }

@@ -239,8 +239,12 @@ func updateMain(args []string) int {
 		return 0
 	}
 	cmp := compareVersions(rel.Version, util.Version)
+	// This program on disk may already be current while the service still runs
+	// an older build (rebuilt but never restarted): then install and restart.
+	running := runningVersion(plan)
+	stale := running != "" && running != rel.Version
 	switch {
-	case cmp == 0 && !*force && *version == "":
+	case cmp == 0 && !*force && *version == "" && !stale:
 		rep.say("done", "已经是最新版本（%s）", util.Version)
 		return 0
 	case cmp < 0 && *version == "":
@@ -411,6 +415,28 @@ func restartInstall(plan installPlan, port int, exe string) error {
 		return startDetached(exe, plan.Cfg, plan.Base)
 	}
 	return nil
+}
+
+// runningVersion is the version the installed console reports on its port,
+// or "" when nothing answers.
+func runningVersion(plan installPlan) string {
+	port := config.DefaultPort
+	if cfg, _ := config.LoadConfig(plan.Cfg); cfg != nil && cfg.Port != 0 {
+		port = cfg.Port
+	}
+	c := &http.Client{Timeout: 2 * time.Second, Transport: nodeTransport}
+	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/api/health", port))
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var h struct {
+		Version string `json:"version"`
+	}
+	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&h) != nil {
+		return ""
+	}
+	return h.Version
 }
 
 // waitHealthyVersion waits for the console on port to answer; with a

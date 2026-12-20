@@ -11,6 +11,7 @@
 *.db-*
 *.rymesh
 TEST_REPORT.md
+HANDOFF.md
 /ref/
 
 # Signing keys and secrets

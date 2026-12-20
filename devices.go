@@ -443,6 +443,11 @@ func (s *Server) handleDeviceDeploy(w http.ResponseWriter, r *http.Request) {
 		send("failed", map[string]any{"error": err.Error()})
 		return
 	}
+	// Refresh the remembered status now, so the fast device list the app
+	// reloads next already shows the new version.
+	pctx, pcancel := context.WithTimeout(context.Background(), 15*time.Second)
+	s.probe(pctx, updated)
+	pcancel()
 	send("done", map[string]any{"device": viewDevice(updated)})
 }
 

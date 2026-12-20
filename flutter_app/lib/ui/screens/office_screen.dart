@@ -14,12 +14,15 @@ enum _ActorState { idle, working, waiting, approval }
 enum _IdleActivity {
   stroll,
   sofa,
+  nap,
   foosball,
   slacking,
   coffee,
   mart,
   water,
   visit,
+  gossip,
+  restroom,
 }
 
 enum _BossActivity { desk, tea, patrol, whiteboard, bookshelf }
@@ -86,10 +89,13 @@ class _OfficeNavGraph {
     'sofa_1': Offset(0.808, 0.638),
     'sofa_2': Offset(0.888, 0.695),
 
-    // Open lounge stroll spots
+    // Open lounge stroll & gossip spots
     'stroll_a': Offset(0.445, 0.684),
     'stroll_b': Offset(0.575, 0.684),
     'stroll_c': Offset(0.545, 0.724),
+    'gossip_left': Offset(0.466, 0.688),
+    'gossip_right': Offset(0.524, 0.688),
+    'wc_door': Offset(0.656, 0.630),
 
     // Outdoor front doors -> walkway -> convenience store!
     'front_door': Offset(0.495, 0.785),
@@ -138,6 +144,8 @@ class _OfficeNavGraph {
       'lounge_low',
       'stroll_a',
       'stroll_b',
+      'gossip_left',
+      'gossip_right',
     ],
     'lounge_left_hi': [
       'lounge_hub',
@@ -155,7 +163,17 @@ class _OfficeNavGraph {
     'lounge_left_lo': ['lounge_low', 'foosball_bot'],
     'foosball_bot': ['lounge_left_lo'],
 
-    'lounge_right': ['lounge_hub', 'sofa_0', 'sofa_1', 'sofa_2', 'stroll_b'],
+    'lounge_right': [
+      'lounge_hub',
+      'sofa_0',
+      'sofa_1',
+      'sofa_2',
+      'stroll_b',
+      'wc_door',
+    ],
+    'wc_door': ['lounge_right'],
+    'gossip_left': ['lounge_hub', 'stroll_a'],
+    'gossip_right': ['lounge_hub', 'stroll_b'],
     'sofa_0': ['lounge_right'],
     'sofa_1': ['lounge_right'],
     'sofa_2': ['lounge_right'],
@@ -232,6 +250,8 @@ class _AgentWalker {
   String? activeBubble;
   String? visitHostId;
   bool visitGreeted = false;
+  int strollHopsLeft = 0;
+  bool gossipReplied = false;
   final List<Offset> path = [];
   bool facingBack = false;
   int walkSteps = 0;
@@ -283,6 +303,8 @@ class _BossWalker {
   String? activeBubble;
   String? visitHostId;
   bool visitGreeted = false;
+  int strollHopsLeft = 0;
+  bool gossipReplied = false;
   final List<Offset> path = [];
   bool facingBack = true;
   int walkSteps = 0;
@@ -412,17 +434,21 @@ class _OfficeScreenState extends State<OfficeScreen>
 
   static const _zhBubbles = <_IdleActivity, List<String>>{
     _IdleActivity.sofa: ['沙发好舒服…', '躺平一会儿', '歇会儿再写'],
+    _IdleActivity.nap: ['先眯五分钟…', '昨晚改 bug 熬太晚了', '困得睁不开眼…'],
     _IdleActivity.foosball: ['进一球！', '防守防守！', '再来一局！', '这球太帅了'],
     _IdleActivity.slacking: ['老板不在，打把游戏', '摸鱼刷剧中…', '假装在看日志', '这集太好看了'],
     _IdleActivity.coffee: ['续一杯冰美式', '排个队接咖啡', '聊聊新需求？'],
-    _IdleActivity.stroll: ['活动一下筋骨', '随时待命！'],
+    _IdleActivity.stroll: ['溜达一圈醒醒神', '到处转转～', '活动一下筋骨'],
     _IdleActivity.mart: ['去便利店买瓶可乐', '买点小零食回来'],
     _IdleActivity.water: ['接杯温水润润喉', '多喝热水～', '吨吨吨补水'],
     _IdleActivity.visit: ['这报错帮我看看？', '你那边进度咋样', '中午吃啥呀？'],
+    _IdleActivity.gossip: ['听说又要加需求了…', '你看见那个 PR 了吗…', '中午点啥外卖呀？'],
+    _IdleActivity.restroom: ['带薪蹲坑中…', '去趟洗手间～', '刷会儿手机就出来'],
   };
 
   static const _enBubbles = <_IdleActivity, List<String>>{
     _IdleActivity.sofa: ['Comfy sofa…', 'Taking a breather'],
+    _IdleActivity.nap: ['Power nap…', 'Too sleepy…', '5 min snooze…'],
     _IdleActivity.foosball: ['Goal!!', 'Nice shot!', 'Rematch!'],
     _IdleActivity.slacking: [
       'Gaming on the sly…',
@@ -430,11 +456,16 @@ class _OfficeScreenState extends State<OfficeScreen>
       'Pretending to read logs',
     ],
     _IdleActivity.coffee: ['Refilling espresso…', 'Waiting for coffee'],
-    _IdleActivity.stroll: ['Stretching my legs', 'Standing by!'],
+    _IdleActivity.stroll: ['Wandering around…', 'Stretching my legs'],
     _IdleActivity.mart: ['Grabbing a snack', 'Quick mart run'],
     _IdleActivity.water: ['Hydration check!', 'Refilling water…'],
     _IdleActivity.visit: ['Got a sec?', 'Seen this bug?', 'Lunch plans?'],
+    _IdleActivity.gossip: ['Psst, new scope…', 'Did you see that PR?', 'Lunch ideas?'],
+    _IdleActivity.restroom: ['Bio break…', 'Be right back!', 'Paid phone break…'],
   };
+
+  static const _zhGossipReplies = ['嘘！小声点！', '哈哈哈真的假的？', '别提了我也服了', '走，偷偷点杯奶茶'];
+  static const _enGossipReplies = ['Shh! Keep it down!', 'No way haha!', 'Tell me about it!', 'Boba run later?'];
 
   static const _zhVisitReplies = ['重启试试看！', '加个日志瞅瞅', '我刚也遇到过', '走，点外卖去'];
   static const _enVisitReplies = [
@@ -720,11 +751,67 @@ class _OfficeScreenState extends State<OfficeScreen>
         }
       }
 
+        // Multi-stop strolling: keep wandering across corridors/lounge/walkway
+        if (state == _ActorState.idle &&
+            !walker.isMoving &&
+            walker.activity == _IdleActivity.stroll &&
+            walker.strollHopsLeft > 0) {
+          const scenicSpots = [
+            'spine_top',
+            'spine_upper',
+            'spine_lower',
+            'lounge_hub',
+            'stroll_a',
+            'stroll_b',
+            'stroll_c',
+            'front_door',
+            'walkway_mid',
+          ];
+          final candidates = scenicSpots
+              .where((s) => s != walker.targetNodeId && !occupied.contains(s))
+              .toList();
+          if (candidates.isNotEmpty) {
+            final nextHop = candidates[_rng.nextInt(candidates.length)];
+            occupied.remove(walker.targetNodeId);
+            walker.navigateTo(nextHop, _IdleActivity.stroll);
+            occupied.add(nextHop);
+            walker.strollHopsLeft--;
+          } else {
+            walker.strollHopsLeft = 0;
+          }
+        }
+
+        // Gossip pair reply once both whisperers arrive at gossip_left & gossip_right
+        if (state == _ActorState.idle &&
+            !walker.isMoving &&
+            walker.activity == _IdleActivity.gossip &&
+            walker.targetNodeId == 'gossip_right' &&
+            !walker.gossipReplied) {
+          final partner = _walkers.values
+              .where(
+                (w) =>
+                    !identical(w, walker) &&
+                    w.targetNodeId == 'gossip_left' &&
+                    !w.isMoving,
+              )
+              .firstOrNull;
+          if (partner != null) {
+            walker.gossipReplied = true;
+            final replies = isZh ? _zhGossipReplies : _enGossipReplies;
+            walker.activeBubble = replies[_rng.nextInt(replies.length)];
+            walker.bubbleUntilTick = _tick + 150;
+            final starters = bubbleBank[_IdleActivity.gossip]!;
+            partner.activeBubble = starters[_rng.nextInt(starters.length)];
+            partner.bubbleUntilTick = _tick + 150;
+          }
+        }
+
       // Real tasks & approvals ALWAYS override idle behavior immediately!
       if (state == _ActorState.working) {
         if (walker.targetNodeId != chairNode) {
           occupied.remove(walker.targetNodeId);
           walker.visitHostId = null;
+          walker.strollHopsLeft = 0;
           walker.navigateTo(chairNode, _IdleActivity.slacking);
           occupied.add(chairNode);
         }
@@ -733,6 +820,7 @@ class _OfficeScreenState extends State<OfficeScreen>
         if (walker.targetNodeId != standNode) {
           occupied.remove(walker.targetNodeId);
           walker.visitHostId = null;
+          walker.strollHopsLeft = 0;
           walker.navigateTo(standNode, _IdleActivity.stroll);
           occupied.add(standNode);
         }
@@ -740,10 +828,16 @@ class _OfficeScreenState extends State<OfficeScreen>
         occupied.remove(walker.targetNodeId);
         walker.visitHostId = null;
         walker.visitGreeted = false;
+        walker.gossipReplied = false;
+        walker.strollHopsLeft = 0;
         _IdleActivity nextAct = _IdleActivity.slacking;
         String dest = chairNode;
         String? customBubble;
 
+        // If someone is waiting to gossip at gossip_left, 60% chance to join!
+        final soloGossip =
+            occupied.contains('gossip_left') &&
+            !occupied.contains('gossip_right');
         // If someone is already playing foosball solo, 55% chance to join 1v1!
         final soloTop =
             occupied.contains('foosball_top') &&
@@ -751,41 +845,74 @@ class _OfficeScreenState extends State<OfficeScreen>
         final soloBot =
             occupied.contains('foosball_bot') &&
             !occupied.contains('foosball_top');
-        if ((soloTop || soloBot) && _rng.nextInt(100) < 55) {
+        if (soloGossip && _rng.nextInt(100) < 60) {
+          nextAct = _IdleActivity.gossip;
+          dest = 'gossip_right';
+          customBubble = isZh ? '细说细说！' : 'Tell me more!';
+        } else if ((soloTop || soloBot) && _rng.nextInt(100) < 55) {
           nextAct = _IdleActivity.foosball;
           dest = soloTop ? 'foosball_bot' : 'foosball_top';
           customBubble = isZh ? '我来凑一局！' : 'Count me in!';
         } else {
           final roll = _rng.nextInt(100);
-          if (roll < 20) {
+          if (roll < 14) {
             nextAct = _IdleActivity.slacking;
             dest = chairNode;
-          } else if (roll < 36) {
-            final seat = pickFree(['sofa_0', 'sofa_1', 'sofa_2']);
-            if (seat != null) {
-              nextAct = _IdleActivity.sofa;
-              dest = seat;
+          } else if (roll < 28) {
+            // Nap at own desk or on the lounge sofa!
+            final sofaSpot = _rng.nextBool()
+                ? pickFree(['sofa_0', 'sofa_1', 'sofa_2'])
+                : null;
+            nextAct = _IdleActivity.nap;
+            dest = sofaSpot ?? chairNode;
+          } else if (roll < 40) {
+            final spot = pickFree(['gossip_left', 'gossip_right']);
+            if (spot != null) {
+              nextAct = _IdleActivity.gossip;
+              dest = spot;
             }
-          } else if (roll < 50) {
+          } else if (roll < 52) {
+            final spot = pickFree(['wc_door']);
+            if (spot != null) {
+              nextAct = _IdleActivity.restroom;
+              dest = spot;
+            }
+          } else if (roll < 64) {
+            const scenic = [
+              'spine_top',
+              'spine_lower',
+              'lounge_hub',
+              'stroll_a',
+              'stroll_b',
+              'stroll_c',
+              'front_door',
+              'walkway_mid',
+            ];
+            final pool = scenic.where((s) => !occupied.contains(s)).toList();
+            if (pool.isNotEmpty) {
+              nextAct = _IdleActivity.stroll;
+              dest = pool[_rng.nextInt(pool.length)];
+              walker.strollHopsLeft = 1 + _rng.nextInt(2);
+            }
+          } else if (roll < 74) {
             final spot = pickFree(['coffee_0', 'coffee_1', 'coffee_2']);
             if (spot != null) {
               nextAct = _IdleActivity.coffee;
               dest = spot;
             }
-          } else if (roll < 62) {
+          } else if (roll < 82) {
             final spot = pickFree(['water_cooler']);
             if (spot != null) {
               nextAct = _IdleActivity.water;
               dest = spot;
             }
-          } else if (roll < 74) {
+          } else if (roll < 89) {
             final spot = pickFree(['foosball_top', 'foosball_bot']);
             if (spot != null) {
               nextAct = _IdleActivity.foosball;
               dest = spot;
             }
-          } else if (roll < 85) {
-            // Visit a colleague who is currently seated at their desk!
+          } else if (roll < 95) {
             for (var j = 0; j < count; j++) {
               if (j == i) continue;
               final hostId = statuses[j].agent.name;
@@ -801,16 +928,10 @@ class _OfficeScreenState extends State<OfficeScreen>
                 break;
               }
             }
-          } else if (roll < 93) {
+          } else {
             final spot = pickFree(['mart_door']);
             if (spot != null) {
               nextAct = _IdleActivity.mart;
-              dest = spot;
-            }
-          } else {
-            final spot = pickFree(['stroll_a', 'stroll_b', 'stroll_c']);
-            if (spot != null) {
-              nextAct = _IdleActivity.stroll;
               dest = spot;
             }
           }
@@ -822,9 +943,11 @@ class _OfficeScreenState extends State<OfficeScreen>
         walker.activeBubble = customBubble ?? list[_rng.nextInt(list.length)];
         walker.bubbleUntilTick = _tick + 180;
         walker.nextDecisionTick = switch (nextAct) {
-          _IdleActivity.stroll => _tick + 120 + _rng.nextInt(140),
+          _IdleActivity.stroll => _tick + 60 + _rng.nextInt(80),
+          _IdleActivity.restroom => _tick + 180 + _rng.nextInt(140),
+          _IdleActivity.gossip ||
           _IdleActivity.water ||
-          _IdleActivity.visit => _tick + 180 + _rng.nextInt(180),
+          _IdleActivity.visit => _tick + 200 + _rng.nextInt(180),
           _IdleActivity.mart ||
           _IdleActivity.coffee => _tick + 240 + _rng.nextInt(260),
           _ => _tick + _nextStayTicks(),
@@ -1206,6 +1329,7 @@ class _OfficeScreenState extends State<OfficeScreen>
 
                 var foosballArrived = 0;
                 var coffeeActive = false;
+                var restroomOccupied = false;
 
                 for (var i = 0; i < actors.length; i++) {
                   final actor = actors[i];
@@ -1213,12 +1337,16 @@ class _OfficeScreenState extends State<OfficeScreen>
                   var charCenter = pt(walker.pos.dx, walker.pos.dy);
                   final String pose;
                   final bool showShadow;
+                  var insideRestroom = false;
 
+                  final isDeskChair = walker.targetNodeId.endsWith('_chair');
                   final seated =
                       !walker.isMoving &&
                       (actor.state == _ActorState.working ||
                           (actor.state == _ActorState.idle &&
-                              walker.activity == _IdleActivity.slacking));
+                              (walker.activity == _IdleActivity.slacking ||
+                                  (walker.activity == _IdleActivity.nap &&
+                                      isDeskChair))));
                   if (seated) {
                     charCenter = charCenter.translate(0, -spriteH * 0.16);
                   }
@@ -1261,23 +1389,48 @@ class _OfficeScreenState extends State<OfficeScreen>
                   } else {
                     switch (walker.activity) {
                       case _IdleActivity.sofa:
+                      case _IdleActivity.nap:
                         final chillBob = ((tick ~/ 20 + i) % 2 == 0)
                             ? 0.0
-                            : -p * 0.45;
+                            : -p * 0.55;
                         charCenter = charCenter.translate(0, chillBob);
-                        pose = 'front_0';
+                        pose = isDeskChair ? 'back_0' : 'front_0';
                         showShadow = false;
-                        // Floating Zzz while napping on sofa
-                        final phase = ((tick + i * 23) % 52) / 52.0;
+                        // Floating Zzz while napping on sofa or desk
+                        final phase = ((tick + i * 23) % 48) / 48.0;
                         particles.add((
                           charCenter.translate(
-                            spriteW * 0.22 + phase * p * 2.5,
-                            -spriteH * 0.36 - phase * p * 6.0,
+                            spriteW * 0.22 + phase * p * 2.6,
+                            -spriteH * 0.36 - phase * p * 6.5,
                           ),
                           phase < 0.5 ? 'z' : 'Z',
                           const Color(0xFF6366F1),
+                          (1.0 - phase).clamp(0.0, 0.88),
+                        ));
+                      case _IdleActivity.gossip:
+                        final isLeft = walker.targetNodeId == 'gossip_left';
+                        final leanX = isLeft ? p * 0.65 : -p * 0.65;
+                        final talkBob = ((tick ~/ 9 + i) % 2 == 0)
+                            ? 0.0
+                            : -p * 0.45;
+                        charCenter = charCenter.translate(leanX, talkBob);
+                        pose = 'front_${(tick ~/ 12 + i) % 2}';
+                        showShadow = true;
+                        final phase = ((tick + i * 17) % 42) / 42.0;
+                        particles.add((
+                          charCenter.translate(
+                            isLeft ? spriteW * 0.28 : -spriteW * 0.28,
+                            -spriteH * 0.38 - phase * p * 4.5,
+                          ),
+                          '…',
+                          const Color(0xFFEC4899),
                           (1.0 - phase).clamp(0.0, 0.85),
                         ));
+                      case _IdleActivity.restroom:
+                        restroomOccupied = true;
+                        insideRestroom = true;
+                        pose = 'back_0';
+                        showShadow = false;
                       case _IdleActivity.foosball:
                         foosballArrived++;
                         final isTop = walker.targetNodeId == 'foosball_top';
@@ -1358,21 +1511,27 @@ class _OfficeScreenState extends State<OfficeScreen>
                       actor.state,
                     ));
                   }
-                  sprites.add(
-                    _RenderedSprite(
-                      asset: 'assets/office/sprites/${actor.spriteKey}_$pose.png',
-                      center: charCenter,
-                      width: spriteW,
-                      height: spriteH,
-                      showShadow: showShadow,
-                      actor: actor,
-                      chair: seated ? walker.pos : null,
-                    ),
-                  );
+                  if (!insideRestroom) {
+                    sprites.add(
+                      _RenderedSprite(
+                        asset:
+                            'assets/office/sprites/${actor.spriteKey}_$pose.png',
+                        center: charCenter,
+                        width: spriteW,
+                        height: spriteH,
+                        showShadow: showShadow,
+                        actor: actor,
+                        chair: seated ? walker.pos : null,
+                      ),
+                    );
+                  }
 
                   if (actor.bubble != null && actor.bubble!.isNotEmpty) {
+                    final bubblePos = insideRestroom
+                        ? pt(0.656, 0.580)
+                        : charCenter.translate(0, -spriteH * 0.56);
                     bubbles.add((
-                      charCenter.translate(0, -spriteH * 0.56),
+                      bubblePos,
                       '${_shortName(actor.agentName, actor.label)} · ${actor.bubble!}',
                       actor.state == _ActorState.approval,
                     ));
@@ -1395,6 +1554,7 @@ class _OfficeScreenState extends State<OfficeScreen>
                         actors: actors,
                         foosballActive: foosballArrived > 0,
                         coffeeActive: coffeeActive,
+                        restroomOccupied: restroomOccupied,
                       ),
                     ),
                     for (final s in sprites) ...[
@@ -1901,6 +2061,7 @@ class _OfficeUnderlayPainter extends CustomPainter {
     required this.actors,
     required this.foosballActive,
     required this.coffeeActive,
+    required this.restroomOccupied,
   });
 
   final _OfficeSceneLayout scene;
@@ -1911,6 +2072,7 @@ class _OfficeUnderlayPainter extends CustomPainter {
   final List<_OfficeActor> actors;
   final bool foosballActive;
   final bool coffeeActive;
+  final bool restroomOccupied;
 
   Offset _pt(double x, double y) => scene.point(x, y);
 
@@ -1920,6 +2082,8 @@ class _OfficeUnderlayPainter extends CustomPainter {
 
     // Boss whiteboard pixel chart decoration so it feels alive without cramped text.
     _drawWhiteboardArt(canvas);
+    // Pixel-art WC door on the lounge upper-right wall.
+    _drawRestroomDoor(canvas);
 
     // Boss monitor glow
     _drawMonitorGlow(
@@ -1996,6 +2160,94 @@ class _OfficeUnderlayPainter extends CustomPainter {
           Paint()..color = Colors.white.withValues(alpha: alpha),
         );
       }
+    }
+  }
+
+  void _drawRestroomDoor(Canvas canvas) {
+    final tl = _pt(0.626, 0.576);
+    final br = _pt(0.686, 0.620);
+    final rect = Rect.fromPoints(tl, br);
+    final w = rect.width;
+    final h = rect.height;
+    if (w < 10 || h < 10) return;
+
+    final frameColor = dark ? const Color(0xFF47372E) : const Color(0xFF6B4C35);
+    final doorColor = dark ? const Color(0xFF69503E) : const Color(0xFFA67852);
+    final panelColor = dark ? const Color(0xFF564132) : const Color(0xFF8C6240);
+    final handleColor = dark ? const Color(0xFFD6B98C) : const Color(0xFFE8C872);
+
+    // Outer wooden frame
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..color = frameColor
+        ..isAntiAlias = false,
+    );
+    // Inner door leaf
+    final inner = Rect.fromLTRB(
+      rect.left + 2,
+      rect.top + 2,
+      rect.right - 2,
+      rect.bottom,
+    );
+    canvas.drawRect(
+      inner,
+      Paint()
+        ..color = doorColor
+        ..isAntiAlias = false,
+    );
+    // Lower inset panel
+    canvas.drawRect(
+      Rect.fromLTRB(
+        inner.left + 3,
+        inner.top + h * 0.52,
+        inner.right - 3,
+        inner.bottom - 3,
+      ),
+      Paint()
+        ..color = panelColor
+        ..isAntiAlias = false,
+    );
+    // Brass doorknob
+    canvas.drawRect(
+      Rect.fromLTWH(inner.right - 4.5, inner.top + h * 0.48, 2.2, 2.2),
+      Paint()
+        ..color = handleColor
+        ..isAntiAlias = false,
+    );
+    // Small WC plaque + occupied/vacant status dot
+    final signRect = Rect.fromLTWH(
+      inner.left + 2.5,
+      inner.top + 2.5,
+      inner.width - 5,
+      math.max(7.5, h * 0.30),
+    );
+    canvas.drawRect(
+      signRect,
+      Paint()
+        ..color = dark ? const Color(0xFF263040) : const Color(0xFFF6EFE2)
+        ..isAntiAlias = false,
+    );
+    _drawCenteredText(
+      canvas,
+      'WC',
+      signRect.center,
+      fontSize: (w * 0.24).clamp(6.5, 8.5),
+      color: dark ? const Color(0xFFE2E8F0) : const Color(0xFF4A3728),
+      bold: true,
+    );
+    // Subtle pixel occupied indicator (only visible while someone is inside)
+    if (restroomOccupied) {
+      canvas.drawRect(
+        Rect.fromCenter(
+          center: Offset(rect.right - 3.5, rect.top + 3.5),
+          width: 3.2,
+          height: 3.2,
+        ),
+        Paint()
+          ..color = const Color(0xFFD9534F)
+          ..isAntiAlias = false,
+      );
     }
   }
 
@@ -2113,7 +2365,8 @@ class _OfficeUnderlayPainter extends CustomPainter {
       old.runningCount != runningCount ||
       old.actors != actors ||
       old.foosballActive != foosballActive ||
-      old.coffeeActive != coffeeActive;
+      old.coffeeActive != coffeeActive ||
+      old.restroomOccupied != restroomOccupied;
 }
 
 class _OfficeHudPainter extends CustomPainter {

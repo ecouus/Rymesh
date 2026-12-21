@@ -183,7 +183,7 @@ void main() {
     await _leave(tester);
 
     SharedPreferences.setMockInitialValues({});
-    await _pump(tester, () => http.Response('404 page not found', 404));
+    await _pump(tester, () => _json({'error': '接口不存在'}, 404));
     await tester.tap(find.byKey(const Key('chat-stats-button')));
     await tester.pumpAndSettle();
     expect(find.textContaining('too old'), findsOneWidget);

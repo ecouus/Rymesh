@@ -107,7 +107,7 @@ class MachineStatsController extends ChangeNotifier {
     } catch (e) {
       if (_disposed) return;
       failure = e;
-      tooOld = e.toString().contains('404');
+      tooOld = e is ApiException && e.status == 404;
     } finally {
       _inFlight = false;
     }

@@ -8,6 +8,12 @@ import 'package:http/http.dart' as http;
 import 'models.dart';
 import 'sse_parser.dart';
 
+/// An [HttpException] that also carries the HTTP status.
+class ApiException extends HttpException {
+  const ApiException(super.message, this.status);
+  final int status;
+}
+
 class RymeshApi {
   RymeshApi(String url, {http.Client? client, String? cookie})
     : this._(
@@ -61,14 +67,17 @@ class RymeshApi {
     final data = decoded is Map<String, dynamic> ? decoded : null;
     final status = res.statusCode;
     if (!loginRedirect && (status < 200 || status >= 300)) {
-      throw HttpException(data?['error']?.toString() ?? 'HTTP $status');
+      throw ApiException(
+        data?['error']?.toString() ?? 'HTTP $status',
+        status,
+      );
     }
     final emptySnapshot =
         path.endsWith('/snapshot') &&
         (res.bodyBytes.isEmpty ||
             (contentType == 'application/json' && res.body.trim() == 'null'));
     if (!loginRedirect && data == null && !emptySnapshot) {
-      throw HttpException('Unexpected console response (HTTP $status)');
+      throw ApiException('Unexpected console response (HTTP $status)', status);
     }
     if (loginRedirect) {
       final cookies = res.headers['set-cookie'] ?? '';
@@ -390,7 +399,7 @@ class RymeshApi {
   );
 
   /// The machine's live hardware numbers. A device older than this feature
-  /// answers 404 (surfaced as an [HttpException] mentioning it).
+  /// answers 404 (an [ApiException] with that status).
   Future<MachineStats> machineStats({String node = 'local'}) async =>
       MachineStats.fromJson(await _request('GET', '/api/stats', node: node));
 

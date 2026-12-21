@@ -226,3 +226,14 @@ func TestCollectHere(t *testing.T) {
 		t.Errorf("snapshot = %+v", s)
 	}
 }
+
+func TestDiskPercentMatchesDf(t *testing.T) {
+	// 3090x2 root: df says 325870481408 used, 629402939392 available, 35%.
+	got := diskPercent(325870481408, 629402939392)
+	if got < 34.0 || got > 34.2 {
+		t.Fatalf("diskPercent = %v, want about 34.1 (df rounds up to 35%%)", got)
+	}
+	if diskPercent(0, 0) != 0 {
+		t.Fatal("empty disk should be 0")
+	}
+}

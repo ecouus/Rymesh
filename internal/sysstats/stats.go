@@ -128,21 +128,21 @@ func run(timeout time.Duration, name string, args ...string) string {
 
 // statfsTimeout asks the kernel for a mount's sizes, giving up after a short
 // time so a hung mount never blocks a reading.
-func statfsTimeout(path string, timeout time.Duration) (total, free uint64, ok bool) {
+func statfsTimeout(path string, timeout time.Duration) (total, used, avail uint64, ok bool) {
 	type res struct {
-		t, f uint64
-		ok   bool
+		t, u, a uint64
+		ok      bool
 	}
 	ch := make(chan res, 1)
 	go func() {
-		t, f, ok := statfs(path)
-		ch <- res{t, f, ok}
+		t, u, a, ok := statfs(path)
+		ch <- res{t, u, a, ok}
 	}()
 	select {
 	case r := <-ch:
-		return r.t, r.f, r.ok
+		return r.t, r.u, r.a, r.ok
 	case <-time.After(timeout):
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 }
 
@@ -153,17 +153,22 @@ type mountPt struct{ Path, Show string }
 func disksFor(mounts []mountPt) []Disk {
 	var out []Disk
 	for _, m := range mounts {
-		total, free, ok := statfsTimeout(m.Path, 1500*time.Millisecond)
-		if !ok || total == 0 {
+		total, used, avail, ok := statfsTimeout(m.Path, 1500*time.Millisecond)
+		if !ok || total == 0 || used+avail == 0 {
 			continue
 		}
-		if free > total {
-			free = total
-		}
-		used := total - free
-		out = append(out, Disk{Path: m.Show, Used: used, Total: total, Percent: clampPct(100 * float64(used) / float64(total))})
+		out = append(out, Disk{Path: m.Show, Used: used, Total: total, Percent: diskPercent(used, avail)})
 	}
 	return out
+}
+
+// diskPercent is df's "Use%": space in use out of what users can have, so a
+// disk whose free space is all kept for root shows as full.
+func diskPercent(used, avail uint64) float64 {
+	if used+avail == 0 {
+		return 0
+	}
+	return clampPct(100 * float64(used) / float64(used+avail))
 }
 
 // Collector produces snapshots. It keeps what a delta needs between readings.

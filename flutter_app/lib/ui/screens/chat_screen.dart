@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as markdown;
 
 import '../theme.dart';
 import '../widgets/chrome.dart';
+import '../widgets/conversation_composer.dart';
+import '../widgets/conversation_layout.dart';
 import '../widgets/motion.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -68,23 +68,20 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
+class _ChatScreenState extends State<ChatScreen>
+    with WidgetsBindingObserver, ConversationComposer<ChatScreen> {
+  @override
+  RymeshApi get composerApi => widget.api;
+  @override
+  String get composerNode => widget.node;
+  @override
+  String get composerDirectory => cwd;
+
   static const _speech = MethodChannel('dev.rymesh.app/speech');
-  static const _voice = MethodChannel('dev.rymesh.app/voice');
-  static _ChatScreenState? _activeVoiceOwner;
   String? _speechRequest;
   int? _speakingSeq;
-  bool voiceListening = false;
-  String _voicePrefix = '';
-  bool _keyboardWasVisible = false;
-  double _maxKeyboardInset = 0;
-  final input = TextEditingController();
-  final inputFocus = FocusNode();
   final scroll = ScrollController();
   final events = <ConversationEvent>[];
-  final attachments = <(String name, String path)>[];
-  bool inputFocused = false;
-  bool uploading = false;
   StreamSubscription<ConversationEvent>? sub;
   Timer? _nodeStatusTimer;
   late bool _nodeOnline = widget.nodeOnline;
@@ -158,16 +155,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (mounted && _nodeOnline) setState(() => _nodeOnline = false);
       }
     });
-    WidgetsBinding.instance.addObserver(this);
     selectedProfile = widget.preferredProfile ?? '';
     if ((widget.preferredModel?.isNotEmpty ?? false) && isDraft) {
       sessionSettings['model'] = widget.preferredModel;
     }
-    inputFocus.addListener(() {
-      if (mounted && inputFocused != inputFocus.hasFocus) {
-        setState(() => inputFocused = inputFocus.hasFocus);
-      }
-    });
     input.addListener(() {
       if (mounted) {
         if (input.text.startsWith('/') && !_commandsLoaded) {
@@ -177,8 +168,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     });
     scroll.addListener(_onScroll);
-    _activeVoiceOwner = this;
-    _voice.setMethodCallHandler(_handleVoiceEvent);
     if (isDraft) {
       loading = false;
       _loadDraftRecents();
@@ -439,6 +428,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<Json> loadFull(int seq) =>
       widget.api.eventFull(session.id, seq, node: widget.node);
 
+  @override
   void showMessage(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
@@ -455,12 +445,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (attachments.isEmpty && await _handleClientSlashCommand(rawText)) {
       return;
     }
-    final attachedPaths = [for (final a in attachments) '@${a.$2}'].join(' ');
-    final value = attachedPaths.isEmpty
-        ? rawText
-        : rawText.isEmpty
-        ? attachedPaths
-        : '$attachedPaths\n$rawText';
+    final value = composerText;
     final prevAttachments = [...attachments];
     setState(() {
       sending = true;
@@ -623,65 +608,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> pickAttachment(FileType type) async {
-    final picked = await FilePicker.platform.pickFiles(
-      type: type,
-      withData: true,
-    );
-    final file = picked?.files.firstOrNull;
-    if (file == null || !mounted) return;
-    final bytes =
-        file.bytes ??
-        (file.path != null ? await File(file.path!).readAsBytes() : null);
-    if (bytes == null || !mounted) return;
-    setState(() => uploading = true);
-    try {
-      final targetDir = cwd.isEmpty ? '~' : cwd;
-      final res = await widget.api.uploadFile(
-        targetDir,
-        file.name,
-        bytes,
-        node: widget.node,
-      );
-      if (!mounted) return;
-      final remotePath =
-          res['path']?.toString() ??
-          (targetDir == '/' ? '/${file.name}' : '$targetDir/${file.name}');
-      setState(() => attachments.add((file.name, remotePath)));
-    } catch (e) {
-      if (mounted) showMessage('$e');
-    } finally {
-      if (mounted) setState(() => uploading = false);
-    }
-  }
-
-  Future<void> showUploadMenu() async {
-    final choice = await showModalBottomSheet<FileType>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.image_outlined),
-                title: Text(S.chat(ctx, '上传图片')),
-                onTap: () => Navigator.pop(ctx, FileType.image),
-              ),
-              ListTile(
-                leading: const Icon(Icons.attach_file),
-                title: Text(S.chat(ctx, '上传文件')),
-                onTap: () => Navigator.pop(ctx, FileType.any),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (choice != null && mounted) await pickAttachment(choice);
-  }
-
   Future<void> openAgentDetails() async {
     await Navigator.push<void>(
       context,
@@ -733,129 +659,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _handleVoiceEvent(MethodCall call) async {
-    if (!mounted) return;
-    switch (call.method) {
-      case 'onPartial':
-        final partial = call.arguments?.toString() ?? '';
-        if (partial.isNotEmpty) {
-          final merged = _joinVoice(_voicePrefix, partial);
-          input.value = TextEditingValue(
-            text: merged,
-            selection: TextSelection.collapsed(offset: merged.length),
-          );
-        }
-      case 'onFinal':
-        final text = call.arguments?.toString() ?? '';
-        if (text.isNotEmpty) {
-          final merged = _joinVoice(_voicePrefix, text);
-          _voicePrefix = merged;
-          input.value = TextEditingValue(
-            text: merged,
-            selection: TextSelection.collapsed(offset: merged.length),
-          );
-        }
-      case 'onDone':
-        if (voiceListening) setState(() => voiceListening = false);
-      case 'onError':
-        final code = call.arguments?.toString() ?? '';
-        if (voiceListening) setState(() => voiceListening = false);
-        final isEn = Localizations.localeOf(context).languageCode == 'en';
-        final msg = switch (code) {
-          'permission_denied' =>
-            isEn ? 'Microphone permission denied' : '麦克风权限未开启',
-          'speech_unavailable' =>
-            isEn ? 'Voice input unavailable on this device' : '当前设备暂不支持系统语音识别',
-          'network_error' =>
-            isEn ? 'Voice recognition network error' : '语音识别网络异常',
-          _ => isEn ? 'Voice input failed' : '语音识别失败，请重试',
-        };
-        showMessage(msg);
-    }
-  }
-
-  static String _joinVoice(String prefix, String addition) {
-    final p = prefix.trimRight();
-    final a = addition.trim();
-    if (p.isEmpty) return a;
-    if (a.isEmpty) return p;
-    final needsSpace =
-        RegExp(r'[A-Za-z0-9]$').hasMatch(p) &&
-        RegExp(r'^[A-Za-z0-9]').hasMatch(a);
-    return needsSpace ? '$p $a' : '$p$a';
-  }
-
-  Future<void> toggleVoiceInput() async {
-    if (voiceListening) {
-      setState(() => voiceListening = false);
-      try {
-        await _voice.invokeMethod<void>('stop');
-      } catch (_) {}
-      return;
-    }
-    _voicePrefix = input.text;
-    inputFocus.requestFocus();
-    setState(() => voiceListening = true);
-    final isEn = Localizations.localeOf(context).languageCode == 'en';
-    try {
-      await _voice.invokeMethod<void>('start', {
-        'locale': isEn ? 'en-US' : 'zh-CN',
-      });
-    } on MissingPluginException {
-      if (mounted) {
-        setState(() => voiceListening = false);
-        showMessage(isEn ? 'Voice input unavailable' : '当前平台暂不支持语音输入');
-      }
-    } on PlatformException catch (e) {
-      if (mounted) {
-        setState(() => voiceListening = false);
-        showMessage(
-          e.code == 'permission_denied'
-              ? (isEn ? 'Microphone permission denied' : '麦克风权限未开启')
-              : (isEn ? 'Voice input unavailable' : '当前设备暂不支持系统语音识别'),
-        );
-      }
-    }
-  }
-
-  @override
-  void didChangeMetrics() {
-    super.didChangeMetrics();
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
-    if (view == null) return;
-    final bottom = view.viewInsets.bottom / view.devicePixelRatio;
-    if (bottom > 100) {
-      _keyboardWasVisible = true;
-      if (bottom > _maxKeyboardInset) _maxKeyboardInset = bottom;
-    }
-    if (_keyboardWasVisible &&
-        (bottom == 0 ||
-            (_maxKeyboardInset > 100 && bottom < _maxKeyboardInset * 0.55))) {
-      _keyboardWasVisible = false;
-      _maxKeyboardInset = 0;
-      if (inputFocus.hasFocus) {
-        inputFocus.unfocus();
-      }
-    }
-  }
-
   @override
   void dispose() {
     stats.dispose();
     _nodeStatusTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
     unawaited(_stopSpeech());
-    if (voiceListening) {
-      unawaited(_voice.invokeMethod<void>('cancel').catchError((_) {}));
-    }
-    if (_activeVoiceOwner == this) {
-      _voice.setMethodCallHandler(null);
-      _activeVoiceOwner = null;
-    }
     sub?.cancel();
-    inputFocus.dispose();
-    input.dispose();
     decisionReason.dispose();
     for (final c in questionText.values) {
       c.dispose();
@@ -893,406 +702,256 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         : (active == null && activity.status == 'idle')
         ? S.chat(c, '空闲')
         : S.status(c, activity.status, ahead);
-    return ChatBackdrop(
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          leading: HeaderBack(fill: surface),
-          leadingWidth: 48,
-          titleSpacing: 2,
-          centerTitle: false,
-          title: Material(
-            color: surface,
-            borderRadius: BorderRadius.circular(RymeshTheme.composerRadius),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const Key('chat-agent-detail-button'),
-              onTap: openAgentDetails,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 210),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 5, 12, 5),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      RymeshTheme.agentGlyph(c, session.agent, size: 28),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              title(c),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                height: 18 / 14,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (active != null)
-                              ShimmerText(
-                                statusText,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  height: 15 / 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                baseColor: RymeshTheme.status.withValues(
-                                  alpha: 0.65,
-                                ),
-                                highlightColor: RymeshTheme.status,
-                              )
-                            else
-                              Text(
-                                statusText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  height: 15 / 12,
-                                  color: RymeshTheme.status,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+    return ConversationLayout(
+      stats: stats,
+      title: ConversationTitle(
+        tapKey: const Key('chat-agent-detail-button'),
+        onTap: openAgentDetails,
+        leading: RymeshTheme.agentGlyph(c, session.agent, size: 28),
+        title: title(c),
+        subtitle: active != null
+            ? ShimmerText(
+                statusText,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 15 / 12,
+                  fontWeight: FontWeight.w600,
+                ),
+                baseColor: RymeshTheme.status.withValues(alpha: 0.65),
+                highlightColor: RymeshTheme.status,
+              )
+            : Text(
+                statusText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 15 / 12,
+                  color: RymeshTheme.status,
                 ),
               ),
-            ),
-          ),
-          actions: [
-            _headerAction(
-              key: const Key('chat-stats-button'),
-              tooltip: S.chat(c, '状态'),
-              icon: Icons.speed,
-              onPressed: stats.toggleExpanded,
-            ),
-            _headerAction(
-              key: const Key('chat-terminal-button'),
-              tooltip: S.chat(c, '终端'),
-              icon: Icons.terminal,
-              onPressed: openTerminal,
-            ),
-            _headerAction(
-              key: const Key('chat-files-button'),
-              tooltip: S.chat(c, '浏览文件'),
-              icon: Icons.folder_open,
-              onPressed: openFiles,
-            ),
-            HeaderButton(
-              key: const Key('chat-history-button'),
-              tooltip: S.chat(c, '历史对话'),
-              fill: surface,
-              icon: const Icon(Icons.forum_outlined, size: 19),
-              onPressed: showHistory,
-            ),
-            const SizedBox(width: 6),
-          ],
+      ),
+      actions: [
+        conversationHeaderAction(
+          key: const Key('chat-stats-button'),
+          tooltip: S.chat(c, '状态'),
+          icon: Icons.speed,
+          onPressed: stats.toggleExpanded,
         ),
-        body: MachineStatsHost(
-          controller: stats,
-          child: Column(
-          children: [
-            if (pending.isNotEmpty)
-              Expanded(
-                flex: 5,
-                child: SingleChildScrollView(
-                  key: const Key('pending-cards-scroll'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [for (final p in pending) _permissionCard(c, p)],
-                  ),
+        conversationHeaderAction(
+          key: const Key('chat-terminal-button'),
+          tooltip: S.chat(c, '终端'),
+          icon: Icons.terminal,
+          onPressed: openTerminal,
+        ),
+        conversationHeaderAction(
+          key: const Key('chat-files-button'),
+          tooltip: S.chat(c, '浏览文件'),
+          icon: Icons.folder_open,
+          onPressed: openFiles,
+        ),
+        HeaderButton(
+          key: const Key('chat-history-button'),
+          tooltip: S.chat(c, '历史对话'),
+          fill: surface,
+          icon: const Icon(Icons.forum_outlined, size: 19),
+          onPressed: showHistory,
+        ),
+      ],
+      body: Column(
+        children: [
+          if (pending.isNotEmpty)
+            Expanded(
+              flex: 5,
+              child: SingleChildScrollView(
+                key: const Key('pending-cards-scroll'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [for (final p in pending) _permissionCard(c, p)],
                 ),
               ),
-            Expanded(
-              flex: pending.isEmpty ? 1 : 2,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () {
-                        if (inputFocus.hasFocus) inputFocus.unfocus();
-                      },
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 180),
-                        switchInCurve: Curves.easeOut,
-                        switchOutCurve: Curves.easeIn,
-                        child: isDraft && events.isEmpty && !sending
-                            ? KeyedSubtree(
-                                key: const ValueKey('chat-body-draft'),
-                                child: _emptyDraft(c),
-                              )
-                            : loading
-                            ? const Center(
-                                key: ValueKey('chat-body-loading'),
-                                child: CircularProgressIndicator(),
-                              )
-                            : failure != null
-                            ? Center(
-                                key: const ValueKey('chat-body-failure'),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(S.of(c, 'error')),
-                                    Text('$failure'),
-                                    TextButton(
-                                      onPressed: load,
-                                      child: Text(S.of(c, 'retry')),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            : KeyedSubtree(
-                                key: ValueKey(
-                                  'chat-body-transcript-${session.id}',
-                                ),
-                                child: () {
-                                  int turnFirstSeq(TranscriptTurn t) {
-                                    if (t.user != null) return t.user!.seq;
-                                    if (t.steps.isNotEmpty) {
-                                      return t.steps.first.seq;
-                                    }
-                                    if (t.answer.isNotEmpty) {
-                                      return t.answer.first.seq;
-                                    }
-                                    if (t.attention.isNotEmpty) {
-                                      return t.attention.first.seq;
-                                    }
-                                    return _anchorSeq;
+            ),
+          Expanded(
+            flex: pending.isEmpty ? 1 : 2,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: () {
+                      if (inputFocus.hasFocus) inputFocus.unfocus();
+                    },
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      switchInCurve: Curves.easeOut,
+                      switchOutCurve: Curves.easeIn,
+                      child: isDraft && events.isEmpty && !sending
+                          ? KeyedSubtree(
+                              key: const ValueKey('chat-body-draft'),
+                              child: _emptyDraft(c),
+                            )
+                          : loading
+                          ? const Center(
+                              key: ValueKey('chat-body-loading'),
+                              child: CircularProgressIndicator(),
+                            )
+                          : failure != null
+                          ? Center(
+                              key: const ValueKey('chat-body-failure'),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(S.of(c, 'error')),
+                                  Text('$failure'),
+                                  TextButton(
+                                    onPressed: load,
+                                    child: Text(S.of(c, 'retry')),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : KeyedSubtree(
+                              key: ValueKey(
+                                'chat-body-transcript-${session.id}',
+                              ),
+                              child: () {
+                                int turnFirstSeq(TranscriptTurn t) {
+                                  if (t.user != null) return t.user!.seq;
+                                  if (t.steps.isNotEmpty) {
+                                    return t.steps.first.seq;
                                   }
-
-                                  final splitAt = _anchorSeq == 0
-                                      ? 0
-                                      : turns.indexWhere(
-                                          (t) => turnFirstSeq(t) >= _anchorSeq,
-                                        );
-                                  final effectiveSplit = splitAt < 0
-                                      ? 0
-                                      : splitAt;
-                                  final olderCount = effectiveSplit;
-                                  final currentCount =
-                                      turns.length - effectiveSplit;
-
-                                  Widget buildTurnAt(int ti) {
-                                    final day = _day(turns[ti].user?.ts);
-                                    final before = ti == 0
-                                        ? null
-                                        : _day(turns[ti - 1].user?.ts);
-                                    final isLatestPromptTurn =
-                                        ti == turns.length - 1 &&
-                                        turns[ti].user != null;
-                                    return Column(
-                                      key: isLatestPromptTurn
-                                          ? _latestTurnKey
-                                          : null,
-                                      children: [
-                                        if (day != null && day != before)
-                                          _dateChip(c, turns[ti].user!.ts),
-                                        buildTurn(turns[ti], pending),
-                                      ],
-                                    );
+                                  if (t.answer.isNotEmpty) {
+                                    return t.answer.first.seq;
                                   }
+                                  if (t.attention.isNotEmpty) {
+                                    return t.attention.first.seq;
+                                  }
+                                  return _anchorSeq;
+                                }
 
-                                  return CustomScrollView(
-                                    key: _viewportKey,
-                                    controller: scroll,
-                                    center: _centerSliverKey,
-                                    slivers: [
-                                      if (loadingOlder)
-                                        SliverToBoxAdapter(
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 12,
-                                            ),
-                                            child: Center(
-                                              child: SizedBox(
-                                                width: 14,
-                                                height: 14,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 1.6,
-                                                      color: scheme
-                                                          .onSurfaceVariant
-                                                          .withValues(
-                                                            alpha: 0.45,
-                                                          ),
-                                                    ),
-                                              ),
-                                            ),
-                                          ),
+                                final splitAt = _anchorSeq == 0
+                                    ? 0
+                                    : turns.indexWhere(
+                                        (t) => turnFirstSeq(t) >= _anchorSeq,
+                                      );
+                                final effectiveSplit = splitAt < 0
+                                    ? 0
+                                    : splitAt;
+                                final olderCount = effectiveSplit;
+                                final currentCount =
+                                    turns.length - effectiveSplit;
+
+                                Widget buildTurnAt(int ti) {
+                                  final day = conversationDay(
+                                    turns[ti].user?.ts,
+                                  );
+                                  final before = ti == 0
+                                      ? null
+                                      : conversationDay(turns[ti - 1].user?.ts);
+                                  final isLatestPromptTurn =
+                                      ti == turns.length - 1 &&
+                                      turns[ti].user != null;
+                                  return Column(
+                                    key: isLatestPromptTurn
+                                        ? _latestTurnKey
+                                        : null,
+                                    children: [
+                                      if (day != null && day != before)
+                                        conversationDateChip(
+                                          c,
+                                          turns[ti].user!.ts,
                                         ),
-                                      if (olderCount > 0)
-                                        SliverPadding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 16,
-                                          ),
-                                          sliver: SliverList(
-                                            delegate:
-                                                SliverChildBuilderDelegate(
-                                                  (context, i) => buildTurnAt(
-                                                    olderCount - 1 - i,
-                                                  ),
-                                                  childCount: olderCount,
-                                                ),
-                                          ),
-                                        ),
-                                      SliverPadding(
-                                        key: _centerSliverKey,
-                                        padding: const EdgeInsets.fromLTRB(
-                                          16,
-                                          12,
-                                          16,
-                                          12,
-                                        ),
-                                        sliver: SliverList(
-                                          delegate: SliverChildBuilderDelegate(
-                                            (context, i) =>
-                                                buildTurnAt(effectiveSplit + i),
-                                            childCount: currentCount,
-                                          ),
-                                        ),
-                                      ),
+                                      buildTurn(turns[ti], pending),
                                     ],
                                   );
-                                }(),
-                              ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    bottom: 10,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: AnimatedScale(
-                        scale: _showScrollToBottom ? 1 : 0.75,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: AnimatedOpacity(
-                          opacity: _showScrollToBottom ? 1 : 0,
-                          duration: const Duration(milliseconds: 160),
-                          curve: Curves.easeOut,
-                          child: IgnorePointer(
-                            ignoring: !_showScrollToBottom,
-                            child: Material(
-                              color: surface,
-                              elevation: 3,
-                              shadowColor: Colors.black.withValues(alpha: 0.16),
-                              shape: CircleBorder(
-                                side: BorderSide(
-                                  color: scheme.outlineVariant.withValues(
-                                    alpha: 0.45,
-                                  ),
-                                  width: 0.8,
-                                ),
-                              ),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                key: const Key('chat-scroll-to-bottom'),
-                                onTap: _jumpToBottom,
-                                child: SizedBox(
-                                  width: 36,
-                                  height: 36,
-                                  child: Icon(
-                                    Icons.keyboard_double_arrow_down_rounded,
-                                    size: 21,
-                                    color: scheme.onSurface,
-                                  ),
-                                ),
-                              ),
+                                }
+
+                                return ConversationTimeline(
+                                  viewportKey: _viewportKey,
+                                  controller: scroll,
+                                  centerKey: _centerSliverKey,
+                                  loadingOlder: loadingOlder,
+                                  olderCount: olderCount,
+                                  currentCount: currentCount,
+                                  itemBuilder: (context, index) =>
+                                      buildTurnAt(index),
+                                );
+                              }(),
                             ),
-                          ),
-                        ),
-                      ),
                     ),
                   ),
-                ],
-              ),
+                ),
+                ConversationScrollToBottom(
+                  buttonKey: const Key('chat-scroll-to-bottom'),
+                  visible: _showScrollToBottom,
+                  onPressed: _jumpToBottom,
+                ),
+              ],
             ),
-            if (session.readOnly.isNotEmpty)
-              SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(
-                    '${session.source.isEmpty ? '' : '${S.chat(c, '来源')}: ${session.source} · '}${S.chat(c, session.readOnly)}',
-                  ),
-                ),
-              )
-            else
-              SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (hint.isNotEmpty)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: surface.withValues(alpha: .8),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(
-                            hint,
-                            style: Theme.of(c).textTheme.bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                      if (attachments.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (var i = 0; i < attachments.length; i++)
-                                InputChip(
-                                  avatar: const Icon(
-                                    Icons.insert_drive_file_outlined,
-                                    size: 16,
-                                  ),
-                                  label: Text(
-                                    attachments[i].$1,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  onDeleted: () =>
-                                      setState(() => attachments.removeAt(i)),
-                                ),
-                            ],
-                          ),
-                        ),
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        alignment: Alignment.bottomCenter,
-                        child: _slashSuggestions(c).isNotEmpty
-                            ? _buildSlashSuggestions(c, scheme)
-                            : const SizedBox.shrink(),
-                      ),
-                      _buildComposer(c, active, scheme),
-                    ],
-                  ),
+          ),
+          if (session.readOnly.isNotEmpty)
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  '${session.source.isEmpty ? '' : '${S.chat(c, '来源')}: ${session.source} · '}${S.chat(c, session.readOnly)}',
                 ),
               ),
-          ],
-        )),
+            )
+          else
+            ConversationFooter(
+              children: [
+                if (hint.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: surface.withValues(alpha: .8),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      hint,
+                      style: Theme.of(c).textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                buildAttachmentChips(),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: _slashSuggestions(c).isNotEmpty
+                      ? _buildSlashSuggestions(c, scheme)
+                      : const SizedBox.shrink(),
+                ),
+                buildComposer(
+                  c,
+                  hintText: active != null
+                      ? S.chat(c, '等待当前回复完成…')
+                      : (Localizations.localeOf(c).languageCode == 'en'
+                            ? 'Ask $agent'
+                            : '询问 $agent'),
+                  modelText:
+                      (sessionSettings['model']?.toString().trim().isNotEmpty ??
+                          false)
+                      ? sessionSettings['model'].toString().trim()
+                      : S.chat(c, '默认模型'),
+                  onChooseModel: chooseModel,
+                  onSend: send,
+                  canSend: !sending && !loading && failure == null,
+                  onStop: active == null ? null : () => stop(active),
+                  canStop: !stopping,
+                ),
+              ],
+            ),
+        ],
       ),
     );
   }
@@ -1491,314 +1150,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           },
         ),
       ),
-    );
-  }
-
-  Widget _buildComposer(BuildContext c, Task? active, ColorScheme scheme) {
-    final isDark = Theme.of(c).brightness == Brightness.dark;
-    final isEn = Localizations.localeOf(c).languageCode == 'en';
-    final hasContent = input.text.trim().isNotEmpty || attachments.isNotEmpty;
-    final expanded = inputFocused || hasContent || voiceListening;
-    final cardBg = isDark ? const Color(0xFF22242C) : Colors.white;
-    final borderCol = voiceListening
-        ? const Color(0xFFEF4444).withValues(alpha: 0.55)
-        : (isDark
-              ? Colors.white.withValues(alpha: 0.10)
-              : Colors.black.withValues(alpha: 0.08));
-    final hintText = active != null
-        ? S.chat(c, '等待当前回复完成…')
-        : voiceListening
-        ? (isEn ? 'Listening…' : '正在聆听…')
-        : (isEn ? 'Ask $agent' : '询问 $agent');
-    final modelText =
-        (sessionSettings['model']?.toString().trim().isNotEmpty ?? false)
-        ? sessionSettings['model'].toString().trim()
-        : S.chat(c, '默认模型');
-
-    Widget plusButton({required bool keyed}) => SizedBox(
-      width: 40,
-      height: 40,
-      child: uploading
-          ? const Center(
-              child: SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            )
-          : IconButton(
-              key: keyed ? const Key('composer-plus') : null,
-              padding: EdgeInsets.zero,
-              tooltip: S.chat(c, '上传'),
-              onPressed: showUploadMenu,
-              icon: Icon(Icons.add, size: 25, color: scheme.onSurface),
-            ),
-    );
-
-    Widget trailingButton({required bool keyed}) => AnimatedSwitcher(
-      duration: const Duration(milliseconds: 180),
-      transitionBuilder: (child, anim) => ScaleTransition(
-        scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack),
-        child: FadeTransition(opacity: anim, child: child),
-      ),
-      child: active != null
-          ? SizedBox(
-              key: const ValueKey('stop-button-wrap'),
-              width: 38,
-              height: 38,
-              child: IconButton.filled(
-                key: keyed ? const Key('stop-button') : null,
-                padding: EdgeInsets.zero,
-                onPressed: stopping ? null : () => stop(active),
-                tooltip: S.chat(c, '停止'),
-                style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xFFD64545),
-                  foregroundColor: Colors.white,
-                ),
-                icon: const Icon(Icons.stop_rounded, size: 20),
-              ),
-            )
-          : voiceListening
-          ? SizedBox(
-              key: const ValueKey('voice-stop-wrap'),
-              width: 38,
-              height: 38,
-              child: IconButton.filled(
-                key: keyed ? const Key('composer-voice-stop') : null,
-                padding: EdgeInsets.zero,
-                onPressed: toggleVoiceInput,
-                tooltip: S.chat(c, '停止'),
-                style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xFFEF4444),
-                  foregroundColor: Colors.white,
-                ),
-                icon: const Icon(Icons.stop_rounded, size: 20),
-              ),
-            )
-          : hasContent
-          ? SizedBox(
-              key: const ValueKey('send-button-wrap'),
-              width: 38,
-              height: 38,
-              child: IconButton.filled(
-                key: keyed ? const Key('send-button') : null,
-                padding: EdgeInsets.zero,
-                onPressed: sending || loading || failure != null ? null : send,
-                style: IconButton.styleFrom(
-                  backgroundColor: isDark
-                      ? Colors.white
-                      : const Color(0xFF171718),
-                  foregroundColor: isDark
-                      ? const Color(0xFF171718)
-                      : Colors.white,
-                ),
-                icon: const Icon(Icons.arrow_upward_rounded, size: 20),
-              ),
-            )
-          : SizedBox(
-              key: const ValueKey('voice-button-wrap'),
-              width: 40,
-              height: 40,
-              child: IconButton(
-                key: keyed ? const Key('composer-voice') : null,
-                padding: EdgeInsets.zero,
-                tooltip: isEn ? 'Voice input' : '语音输入',
-                onPressed: toggleVoiceInput,
-                icon: Icon(
-                  Icons.mic_none_rounded,
-                  size: 24,
-                  color: scheme.onSurface,
-                ),
-              ),
-            ),
-    );
-
-    final textField = TextField(
-      key: const Key('composer-field'),
-      controller: input,
-      focusNode: inputFocus,
-      minLines: 1,
-      maxLines: 6,
-      textAlign: TextAlign.start,
-      onSubmitted: (_) => send(),
-      style: TextStyle(fontSize: 16, height: 1.4, color: scheme.onSurface),
-      decoration: InputDecoration(
-        hintText: hintText,
-        hintStyle: TextStyle(
-          fontSize: 16,
-          color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-        ),
-        filled: false,
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
-      ),
-    );
-
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(end: expanded ? 1.0 : 0.0),
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      builder: (context, t, _) {
-        final inlineAlpha = (1.0 - t * 2.2).clamp(0.0, 1.0);
-        final barAlpha = ((t - 0.25) / 0.75).clamp(0.0, 1.0);
-        final radius = 28.0 - 6.0 * t;
-        final pad = EdgeInsets.lerp(
-          const EdgeInsets.fromLTRB(8, 5, 8, 5),
-          const EdgeInsets.fromLTRB(12, 10, 10, 8),
-          t,
-        )!;
-        return Container(
-          padding: pad,
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(radius),
-            border: Border.all(
-              color: borderCol,
-              width: voiceListening ? 1.2 : 0.8,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.08),
-                blurRadius: 18,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  if (t < 0.99)
-                    ClipRect(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: (1.0 - t).clamp(0.0, 1.0),
-                        child: Opacity(
-                          opacity: inlineAlpha,
-                          child: IgnorePointer(
-                            ignoring: t > 0.3,
-                            child: plusButton(keyed: t < 0.5),
-                          ),
-                        ),
-                      ),
-                    ),
-                  Expanded(
-                    key: const ValueKey('composer-field-expanded'),
-                    child: textField,
-                  ),
-                  if (t < 0.99)
-                    ClipRect(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        widthFactor: (1.0 - t).clamp(0.0, 1.0),
-                        child: Opacity(
-                          opacity: inlineAlpha,
-                          child: IgnorePointer(
-                            ignoring: t > 0.3,
-                            child: trailingButton(keyed: t < 0.5),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (t > 0.01)
-                ClipRect(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    heightFactor: t.clamp(0.0, 1.0),
-                    child: Opacity(
-                      opacity: barAlpha,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Row(
-                          children: [
-                            plusButton(keyed: t >= 0.5),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: Material(
-                                  type: MaterialType.transparency,
-                                  child: InkWell(
-                                    key: const Key('composer-model-pill'),
-                                    borderRadius: BorderRadius.circular(12),
-                                    onTap: chooseModel,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 6,
-                                      ),
-                                      child: Text(
-                                        modelText,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w500,
-                                          color: scheme.onSurface.withValues(
-                                            alpha: 0.82,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (voiceListening)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const PulseDot(size: 7),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      isEn ? 'Listening…' : '正在听…',
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: Color(0xFFEF4444),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            else if (active == null && hasContent)
-                              SizedBox(
-                                width: 38,
-                                height: 38,
-                                child: IconButton(
-                                  padding: EdgeInsets.zero,
-                                  tooltip: isEn ? 'Voice input' : '语音输入',
-                                  onPressed: toggleVoiceInput,
-                                  icon: Icon(
-                                    Icons.mic_none_rounded,
-                                    size: 22,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            if (active == null && hasContent && !voiceListening)
-                              const SizedBox(width: 4),
-                            trailingButton(keyed: t >= 0.5),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
     );
   }
 
@@ -2576,27 +1927,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Widget _headerAction({
-    required Key key,
-    required String tooltip,
-    required IconData icon,
-    required VoidCallback onPressed,
-  }) => Center(
-    child: IconButton(
-      key: key,
-      tooltip: tooltip,
-      onPressed: onPressed,
-      icon: Icon(icon, size: 19),
-      style: IconButton.styleFrom(
-        backgroundColor: Colors.transparent,
-        padding: EdgeInsets.zero,
-        fixedSize: const Size(38, 40),
-        minimumSize: const Size(38, 40),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-    ),
-  );
-
   Widget buildTurn(TranscriptTurn turn, List<Json> pending) {
     Widget tile(
       ConversationEvent event, {
@@ -2779,44 +2109,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   final Set<int> openSteps = {};
   final Set<int> closedSteps = {};
-
-  String? _day(String? ts) {
-    final t = DateTime.tryParse(ts ?? '')?.toLocal();
-    return t == null ? null : '${t.year}-${t.month}-${t.day}';
-  }
-
-  Widget _dateChip(BuildContext c, String ts) {
-    final t = DateTime.parse(ts).toLocal();
-    final now = DateTime.now();
-    final days = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).difference(DateTime(t.year, t.month, t.day)).inDays;
-    final label = days == 0
-        ? S.chat(c, '今天')
-        : days == 1
-        ? S.chat(c, '昨天')
-        : '${t.month}-${t.day}';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        decoration: BoxDecoration(
-          color: const Color(0x8a6c7390),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// Opens [session] with the profile remembered for its agent.

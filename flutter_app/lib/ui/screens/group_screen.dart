@@ -7,11 +7,18 @@ import '../../api/client.dart';
 import '../../api/models.dart';
 import '../strings.dart';
 import '../theme.dart';
+import '../widgets/chrome.dart';
+import '../widgets/conversation_composer.dart';
+import '../widgets/conversation_layout.dart';
+import '../widgets/event_tile.dart';
 import '../widgets/group_widgets.dart';
+import '../widgets/machine_stats.dart';
 import 'chat_screen.dart';
+import 'files_screen.dart';
 import 'group_settings_screen.dart';
+import 'terminal_screen.dart';
 
-/// One group: timeline and composer, with the status line in the app bar.
+/// A conversation with a group of agents.
 class GroupScreen extends StatefulWidget {
   const GroupScreen({
     super.key,
@@ -33,11 +40,32 @@ class GroupScreen extends StatefulWidget {
   State<GroupScreen> createState() => _GroupScreenState();
 }
 
-class _GroupScreenState extends State<GroupScreen> {
+class _GroupScreenState extends State<GroupScreen>
+    with WidgetsBindingObserver, ConversationComposer<GroupScreen> {
+  @override
+  RymeshApi get composerApi => widget.api;
+  @override
+  String get composerNode => widget.node;
+  @override
+  String get composerDirectory => group.cwd;
+
+  late final MachineStatsController _stats = MachineStatsController(
+    api: widget.api,
+    node: widget.node,
+  );
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _stats.setForeground(state == AppLifecycleState.resumed);
+
+  @override
+  void showMessage(String message) =>
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+
   late Group group = widget.group;
   final Map<int, GroupEvent> _events = {};
   final _scroll = ScrollController();
-  final _composer = TextEditingController();
   StreamSubscription<GroupEvent>? _sub;
   bool _loading = true;
   bool _sending = false;
@@ -50,13 +78,14 @@ class _GroupScreenState extends State<GroupScreen> {
   int _centerSeq = 0;
   bool _hasMore = false;
   bool _loadingOlder = false;
+  bool _showScrollToBottom = false;
 
   String get id => group.id;
 
   @override
   void initState() {
     super.initState();
-    _composer.addListener(() => setState(() {}));
+    input.addListener(() => setState(() {}));
     _scroll.addListener(_onScroll);
     _load();
   }
@@ -65,7 +94,7 @@ class _GroupScreenState extends State<GroupScreen> {
   void dispose() {
     _sub?.cancel();
     _scroll.dispose();
-    _composer.dispose();
+    _stats.dispose();
     super.dispose();
   }
 
@@ -126,7 +155,13 @@ class _GroupScreenState extends State<GroupScreen> {
     }
   }
 
-  void _onScroll() => _maybeLoadOlder();
+  void _onScroll() {
+    final show = !_nearEnd();
+    if (show != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = show);
+    }
+    _maybeLoadOlder();
+  }
 
   void _maybeLoadOlder() {
     if (!_hasMore || _loadingOlder || _loading || !_scroll.hasClients) return;
@@ -201,8 +236,10 @@ class _GroupScreenState extends State<GroupScreen> {
   }
 
   Future<void> _send() async {
-    final text = _composer.text.trim();
+    final text = composerText;
     if (text.isEmpty || _sending) return;
+    final submittedInput = input.value;
+    final submittedAttachments = List.of(attachments);
     setState(() => _sending = true);
     try {
       final event = await widget.api.sendGroupMessage(
@@ -210,10 +247,14 @@ class _GroupScreenState extends State<GroupScreen> {
         text,
         node: widget.node,
       );
-      _composer.clear();
-      if (event != null && mounted) {
-        setState(() => _addAll([event]));
-      }
+      if (!mounted) return;
+      if (input.text == submittedInput.text) input.clear();
+      setState(() {
+        for (final attachment in submittedAttachments) {
+          attachments.remove(attachment);
+        }
+        if (event != null) _addAll([event]);
+      });
       _jumpToEnd();
       unawaited(_refreshGroup());
     } catch (error) {
@@ -228,14 +269,14 @@ class _GroupScreenState extends State<GroupScreen> {
   }
 
   void _mention(String name) {
-    final value = _composer.value;
+    final value = input.value;
     final sel = value.selection;
     final at = sel.isValid ? sel.start : value.text.length;
     final end = sel.isValid ? sel.end : value.text.length;
     final needSpace = at > 0 && !value.text.substring(0, at).endsWith(' ');
     final insert = '${needSpace ? ' ' : ''}@$name ';
     final text = value.text.replaceRange(at, end, insert);
-    _composer.value = TextEditingValue(
+    input.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: at + insert.length),
     );
@@ -457,6 +498,15 @@ class _GroupScreenState extends State<GroupScreen> {
     );
   }
 
+  Future<void> _pushAway(WidgetBuilder builder) async {
+    _stats.setForeground(false);
+    try {
+      await Navigator.push<void>(context, MaterialPageRoute(builder: builder));
+    } finally {
+      if (mounted) _stats.setForeground(true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -465,174 +515,226 @@ class _GroupScreenState extends State<GroupScreen> {
     final latestLimit = events
         .where((e) => e.kind == 'system' && e.meta['code'] == 'limit')
         .lastOrNull;
-    final paused = group.phase == 'paused';
     final status = groupStatus(context, group);
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            Flexible(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    group.title.isEmpty
-                        ? S.of(context, 'grpSection')
-                        : group.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  InkWell(
-                    key: const Key('group-status'),
-                    onTap: _showStatusSheet,
-                    child: Text(
-                      status.text,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: status.color,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 6),
-            MemberAvatarStack(
-              key: const Key('group-avatar-stack'),
-              group: group,
-              onTap: _openSettings,
-            ),
-          ],
-        ),
-        actions: [
-          if (paused)
-            TextButton.icon(
-              key: const Key('group-resume'),
-              onPressed: () => _run(
-                () => widget.api.groupAction(id, 'resume', node: widget.node),
-              ),
-              icon: const Icon(Icons.play_arrow, size: 18),
-              label: Text(S.of(context, 'grpResume')),
-            )
-          else if (_showStop)
-            TextButton.icon(
-              key: const Key('group-stop'),
-              onPressed: () => _run(
-                () => widget.api.groupAction(id, 'stop', node: widget.node),
-              ),
-              icon: const Icon(Icons.stop_circle_outlined, size: 18),
-              label: Text(S.of(context, 'grpStop')),
-            ),
-          PopupMenuButton<String>(
-            key: const Key('group-menu'),
-            onSelected: (v) {
-              if (v == 'delete') _delete();
-            },
-            itemBuilder: (c) => [
-              PopupMenuItem(value: 'delete', child: Text(S.of(c, 'grpDelete'))),
-            ],
+    final host = group.member(group.host);
+    return ConversationLayout(
+      stats: _stats,
+      title: LayoutBuilder(
+        builder: (context, constraints) => ConversationTitle(
+          onTap: _openSettings,
+          leading: MemberAvatarStack(
+            key: const Key('group-avatar-stack'),
+            group: group,
+            max: constraints.maxWidth < 185 ? 1 : 4,
+            padding: EdgeInsets.zero,
+            onTap: _openSettings,
           ),
-        ],
+          title: group.title.isEmpty
+              ? S.of(context, 'grpSection')
+              : group.title,
+          subtitle: InkWell(
+            key: const Key('group-status'),
+            onTap: _showStatusSheet,
+            child: Text(
+              status.text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                height: 15 / 12,
+                color: status.color,
+              ),
+            ),
+          ),
+        ),
       ),
+      actions: [
+        conversationHeaderAction(
+          key: const Key('group-stats-button'),
+          tooltip: S.chat(context, '状态'),
+          icon: Icons.speed,
+          onPressed: _stats.toggleExpanded,
+        ),
+        conversationHeaderAction(
+          key: const Key('group-terminal-button'),
+          tooltip: S.chat(context, '终端'),
+          icon: Icons.terminal,
+          onPressed: () => _pushAway(
+            (_) => TerminalScreen(
+              api: widget.api,
+              node: widget.node,
+              cwd: group.cwd,
+              sessionId: 'group:$id',
+            ),
+          ),
+        ),
+        conversationHeaderAction(
+          key: const Key('group-files-button'),
+          tooltip: S.chat(context, '浏览文件'),
+          icon: Icons.folder_open,
+          onPressed: () => _pushAway(
+            (_) => FilesScreen(
+              api: widget.api,
+              node: widget.node,
+              initialPath: group.cwd,
+            ),
+          ),
+        ),
+        _groupMenu(context),
+      ],
       body: Column(
         children: [
           Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _failure != null
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(S.of(context, 'grpLoadFailed')),
-                        TextButton(
-                          onPressed: () {
-                            setState(() {
-                              _loading = true;
-                              _failure = null;
-                            });
-                            _load();
-                          },
-                          child: Text(S.of(context, 'retry')),
-                        ),
-                      ],
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: inputFocus.unfocus,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      switchInCurve: Curves.easeOut,
+                      switchOutCurve: Curves.easeIn,
+                      child: _loading
+                          ? const Center(
+                              key: ValueKey('group-loading'),
+                              child: CircularProgressIndicator(),
+                            )
+                          : _failure != null
+                          ? Center(
+                              key: const ValueKey('group-failure'),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(S.of(context, 'grpLoadFailed')),
+                                  TextButton(
+                                    onPressed: () {
+                                      setState(() {
+                                        _loading = true;
+                                        _failure = null;
+                                      });
+                                      _load();
+                                    },
+                                    child: Text(S.of(context, 'retry')),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : events.isEmpty
+                          ? Center(
+                              key: const ValueKey('group-empty'),
+                              child: Text(
+                                S.of(context, 'grpTimelineEmpty'),
+                                style: TextStyle(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            )
+                          : _timeline(events, latestPlan),
                     ),
-                  )
-                : events.isEmpty
-                ? Center(
-                    child: Text(
-                      S.of(context, 'grpTimelineEmpty'),
-                      style: TextStyle(color: colors.onSurfaceVariant),
-                    ),
-                  )
-                : _timeline(context, events, latestPlan, latestLimit),
+                  ),
+                ),
+                ConversationScrollToBottom(
+                  buttonKey: const Key('group-scroll-to-bottom'),
+                  visible: _showScrollToBottom,
+                  onPressed: _jumpToEnd,
+                ),
+              ],
+            ),
           ),
-          _composerArea(context, latestLimit),
+          ConversationFooter(
+            children: [
+              buildAttachmentChips(),
+              _mentionBar(context, latestLimit),
+              buildComposer(
+                context,
+                fieldKey: const Key('group-composer-field'),
+                sendKey: const Key('group-send-button'),
+                sendTooltip: S.of(context, 'grpSend'),
+                hintText: S.of(context, 'grpComposerHint'),
+                modelText: host?.model.isNotEmpty == true
+                    ? host!.model
+                    : S.chat(context, '默认模型'),
+                onChooseModel: _openSettings,
+                onSend: _send,
+                canSend: !_sending,
+                sendOnSubmit: false,
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 
-  Widget _timeline(
-    BuildContext context,
-    List<GroupEvent> events,
-    GroupEvent? latestPlan,
-    GroupEvent? latestLimit,
-  ) {
-    final older = events.where((e) => e.seq < _centerSeq).toList();
-    final current = events.where((e) => e.seq >= _centerSeq).toList();
-    Widget tile(BuildContext c, GroupEvent e) => _eventTile(
-      c,
-      e,
-      isLatestPlan: e.seq == latestPlan?.seq,
-      isLatestLimit: e.seq == latestLimit?.seq,
-    );
-    const pad = EdgeInsets.symmetric(horizontal: 12);
-    return CustomScrollView(
-      key: const Key('group-timeline'),
-      controller: _scroll,
-      center: _centerKey,
-      slivers: [
-        if (_loadingOlder)
-          const SliverToBoxAdapter(
-            key: Key('group-loading-older'),
-            child: Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Center(
-                child: SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 1.6),
-                ),
-              ),
-            ),
+  Widget _groupMenu(BuildContext context) => MenuAnchor(
+    menuChildren: [
+      if (group.phase == 'paused')
+        MenuItemButton(
+          key: const Key('group-resume'),
+          leadingIcon: const Icon(Icons.play_arrow),
+          onPressed: () => _run(
+            () => widget.api.groupAction(id, 'resume', node: widget.node),
           ),
-        if (older.isNotEmpty)
-          SliverPadding(
-            padding: pad,
-            sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (c, i) => tile(c, older[older.length - 1 - i]),
-                childCount: older.length,
-              ),
-            ),
-          ),
-        SliverPadding(
-          key: _centerKey,
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-          sliver: SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (c, i) => tile(c, current[i]),
-              childCount: current.length,
-            ),
-          ),
+          child: Text(S.of(context, 'grpResume')),
+        )
+      else if (_showStop)
+        MenuItemButton(
+          key: const Key('group-stop'),
+          leadingIcon: const Icon(Icons.stop_circle_outlined),
+          onPressed: () =>
+              _run(() => widget.api.groupAction(id, 'stop', node: widget.node)),
+          child: Text(S.of(context, 'grpStop')),
         ),
-      ],
+      MenuItemButton(
+        leadingIcon: const Icon(Icons.delete_outline),
+        onPressed: _delete,
+        child: Text(S.of(context, 'grpDelete')),
+      ),
+    ],
+    builder: (context, controller, _) => HeaderButton(
+      key: const Key('group-menu'),
+      tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+      fill: RymeshTheme.chatBubble(context),
+      icon: const Icon(Icons.more_horiz, size: 19),
+      onPressed: () =>
+          controller.isOpen ? controller.close() : controller.open(),
+    ),
+  );
+
+  Widget _timeline(List<GroupEvent> events, GroupEvent? latestPlan) {
+    final split = events.indexWhere((event) => event.seq >= _centerSeq);
+    final olderCount = split < 0 ? events.length : split;
+    final dates = <int, String>{};
+    String? previousDay;
+    for (final event in events.where(
+      (event) => event.kind == 'msg' && event.fromUser,
+    )) {
+      final day = conversationDay(event.ts);
+      if (day != null && day != previousDay) dates[event.seq] = event.ts;
+      previousDay = day;
+    }
+
+    return ConversationTimeline(
+      key: const ValueKey('group-timeline-body'),
+      viewportKey: const Key('group-timeline'),
+      controller: _scroll,
+      centerKey: _centerKey,
+      loadingOlder: _loadingOlder,
+      loadingKey: const Key('group-loading-older'),
+      olderCount: olderCount,
+      currentCount: events.length - olderCount,
+      itemBuilder: (context, index) {
+        final event = events[index];
+        final tile = _eventTile(
+          context,
+          event,
+          isLatestPlan: event.seq == latestPlan?.seq,
+        );
+        final date = dates[event.seq];
+        if (date == null) return tile;
+        return Column(children: [conversationDateChip(context, date), tile]);
+      },
     );
   }
 
@@ -642,114 +744,62 @@ class _GroupScreenState extends State<GroupScreen> {
   );
 
   /// Contextual actions first (merge, continue), then the @member chips.
-  Widget _composerArea(BuildContext context, GroupEvent? latestLimit) {
-    final colors = Theme.of(context).colorScheme;
-    final canSend = _composer.text.trim().isNotEmpty && !_sending;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+  Widget _mentionBar(BuildContext context, GroupEvent? latestLimit) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: SizedBox(
+        height: 36,
+        child: ListView(
+          key: const Key('group-action-row'),
+          scrollDirection: Axis.horizontal,
           children: [
-            SizedBox(
-              height: 36,
-              child: ListView(
-                key: const Key('group-action-row'),
-                scrollDirection: Axis.horizontal,
-                children: [
-                  if (group.pendingBranches.isNotEmpty &&
-                      !const {
-                        'execute',
-                        'review',
-                        'paused',
-                      }.contains(group.phase))
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ActionChip(
-                        key: const Key('group-merge'),
-                        visualDensity: VisualDensity.compact,
-                        avatar: const Icon(Icons.call_merge, size: 16),
-                        label: Text(S.of(context, 'grpMerge')),
-                        onPressed: _merge,
-                      ),
-                    ),
-                  if (latestLimit != null &&
-                      latestLimit.meta['can_continue'] == true &&
-                      group.needsYou &&
-                      group.phase != 'paused')
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ActionChip(
-                        key: const Key('group-continue'),
-                        visualDensity: VisualDensity.compact,
-                        avatar: const Icon(Icons.play_arrow, size: 16),
-                        label: Text(S.of(context, 'grpContinue')),
-                        onPressed: () => _run(
-                          () => widget.api.groupAction(
-                            id,
-                            'continue',
-                            node: widget.node,
-                          ),
-                        ),
-                      ),
-                    ),
-                  for (final m in group.members)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ActionChip(
-                        key: Key('mention-${m.name}'),
-                        tooltip: fmt(context, 'grpMention', m.name),
-                        visualDensity: VisualDensity.compact,
-                        avatar: CircleAvatar(
-                          radius: 5,
-                          backgroundColor: memberColor(group, m.name),
-                        ),
-                        label: Text('@${m.name}'),
-                        onPressed: () => _mention(m.name),
-                      ),
-                    ),
-                ],
+            if (group.pendingBranches.isNotEmpty &&
+                !const {'execute', 'review', 'paused'}.contains(group.phase))
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ActionChip(
+                  key: const Key('group-merge'),
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.call_merge, size: 16),
+                  label: Text(S.of(context, 'grpMerge')),
+                  onPressed: _merge,
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('group-composer-field'),
-                    controller: _composer,
-                    minLines: 1,
-                    maxLines: 5,
-                    textInputAction: TextInputAction.newline,
-                    decoration: InputDecoration(
-                      hintText: S.of(context, 'grpComposerHint'),
-                      filled: true,
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(
-                          RymeshTheme.composerRadius,
-                        ),
-                        borderSide: BorderSide.none,
-                      ),
+            if (latestLimit != null &&
+                latestLimit.meta['can_continue'] == true &&
+                group.needsYou &&
+                group.phase != 'paused')
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ActionChip(
+                  key: const Key('group-continue'),
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.play_arrow, size: 16),
+                  label: Text(S.of(context, 'grpContinue')),
+                  onPressed: () => _run(
+                    () => widget.api.groupAction(
+                      id,
+                      'continue',
+                      node: widget.node,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  key: const Key('group-send-button'),
-                  tooltip: S.of(context, 'grpSend'),
-                  onPressed: canSend ? _send : null,
-                  style: IconButton.styleFrom(
-                    backgroundColor: canSend
-                        ? RymeshTheme.userSolid(context)
-                        : colors.surfaceContainerHighest,
+              ),
+            for (final m in group.members)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ActionChip(
+                  key: Key('mention-${m.name}'),
+                  tooltip: fmt(context, 'grpMention', m.name),
+                  visualDensity: VisualDensity.compact,
+                  avatar: CircleAvatar(
+                    radius: 5,
+                    backgroundColor: memberColor(group, m.name),
                   ),
-                  icon: const Icon(Icons.arrow_upward),
+                  label: Text('@${m.name}'),
+                  onPressed: () => _mention(m.name),
                 ),
-              ],
-            ),
+              ),
           ],
         ),
       ),
@@ -778,7 +828,6 @@ class _GroupScreenState extends State<GroupScreen> {
     BuildContext c,
     GroupEvent e, {
     required bool isLatestPlan,
-    required bool isLatestLimit,
   }) {
     switch (e.kind) {
       case 'msg':
@@ -1229,71 +1278,62 @@ class _MessageTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final tile = EventTile(
+      event: ConversationEvent(
+        event.seq,
+        event.taskId,
+        event.fromUser ? 'user' : 'assistant',
+        {'text': event.body},
+        event.ts,
+      ),
+    );
     if (event.fromUser) {
-      return Align(
-        alignment: Alignment.centerRight,
-        child: Container(
-          key: Key('msg-${event.seq}'),
-          margin: const EdgeInsets.symmetric(vertical: 5),
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.78,
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: RymeshTheme.userSolid(context),
-            borderRadius: BorderRadius.circular(RymeshTheme.bubbleRadius),
-          ),
-          child: Text(
-            event.body,
-            style: const TextStyle(color: Colors.white, fontSize: 15.5),
-          ),
-        ),
-      );
+      return KeyedSubtree(key: Key('msg-${event.seq}'), child: tile);
     }
     final member = group.member(event.sender);
     final color = memberColor(group, event.sender);
-    return Padding(
+    return Column(
       key: Key('msg-${event.seq}'),
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (member != null)
-            GestureDetector(
-              onTap: () => onOpen(member),
-              child: MemberAvatar(
-                member: member,
-                color: color,
-                size: 32,
-                showState: false,
-              ),
-            )
-          else
-            const SizedBox(width: 38),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  event.fromSystem ? S.of(context, 'grpSystem') : event.sender,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: color,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: InkWell(
+            onTap: member == null ? null : () => onOpen(member),
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (member != null) ...[
+                    MemberAvatar(
+                      member: member,
+                      color: color,
+                      size: 16,
+                      showState: false,
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Flexible(
+                    child: Text(
+                      event.fromSystem
+                          ? S.of(context, 'grpSystem')
+                          : event.sender,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                DefaultTextStyle.merge(
-                  style: TextStyle(color: colors.onSurface),
-                  child: _Markdown(event.body),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ],
-      ),
+        ),
+        tile,
+      ],
     );
   }
 }

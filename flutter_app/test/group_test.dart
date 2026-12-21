@@ -6,6 +6,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rymesh_app/api/client.dart';
 import 'package:rymesh_app/api/models.dart';
+import 'package:rymesh_app/ui/screens/chat_screen.dart';
 import 'package:rymesh_app/ui/screens/group_create_screen.dart';
 import 'package:rymesh_app/ui/screens/group_screen.dart';
 import 'package:rymesh_app/ui/theme.dart';
@@ -153,8 +154,12 @@ class Fake {
   );
 }
 
-Future<void> pumpGroup(WidgetTester tester, Fake fake) async {
-  tester.view.physicalSize = const Size(900, 1800);
+Future<void> pumpGroup(
+  WidgetTester tester,
+  Fake fake, {
+  Size size = const Size(900, 1800),
+}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final api = fake.api();
@@ -444,7 +449,7 @@ void main() {
     final fake = Fake([ev(1, 'msg', sender: 'user', body: 'hello')]);
     await pumpGroup(tester, fake);
     await tester.tap(find.byKey(const Key('mention-codex')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     final field = tester.widget<TextField>(
       find.byKey(const Key('group-composer-field')),
     );
@@ -467,6 +472,8 @@ void main() {
   testWidgets('stop, resume and merge actions', (tester) async {
     final fake = Fake([ev(1, 'msg', sender: 'user', body: 'x')]);
     await pumpGroup(tester, fake);
+    await tester.tap(find.byKey(const Key('group-menu')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('group-stop')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(fake.posts.containsKey('/api/groups/g1/stop'), isTrue);
@@ -477,6 +484,8 @@ void main() {
     ], phase: 'paused');
     await pumpGroup(tester, paused);
     expect(find.text('Paused'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('group-menu')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('group-resume')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(paused.posts.containsKey('/api/groups/g1/resume'), isTrue);
@@ -637,6 +646,49 @@ void main() {
     await dispose(tester);
   });
 
+  testWidgets('group and single chat align on a narrow screen', (tester) async {
+    final fake = Fake([
+      ev(1, 'msg', sender: 'user', body: 'hi'),
+    ], memberCount: 6);
+    await pumpGroup(tester, fake, size: const Size(360, 800));
+    final groupField = tester.getRect(
+      find.byKey(const Key('group-composer-field')),
+    );
+    final groupStatusButton = tester.getRect(
+      find.byKey(const Key('group-stats-button')),
+    );
+    final mentionBar = tester.getRect(
+      find.byKey(const Key('group-action-row')),
+    );
+    expect(mentionBar.bottom, lessThan(groupField.top));
+    expect(find.text('+5'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await dispose(tester);
+
+    final api = fake.api();
+    addTearDown(api.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: RymeshTheme.light,
+        home: ChatScreen.draft(
+          api: api,
+          agent: 'codex',
+          cwd: '/work/app',
+          node: 'local',
+          profile: 'read-only',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byKey(const Key('composer-field'))), groupField);
+    expect(
+      tester.getRect(find.byKey(const Key('chat-stats-button'))),
+      groupStatusButton,
+    );
+    expect(find.byKey(const Key('group-action-row')), findsNothing);
+    await dispose(tester);
+  });
+
   testWidgets('round_started renders as a divider', (tester) async {
     final fake = Fake(
       [
@@ -707,6 +759,8 @@ void main() {
       claudeState: 'idle',
     );
     await pumpGroup(tester, idle);
+    await tester.tap(find.byKey(const Key('group-menu')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('group-stop')), findsNothing);
     await dispose(tester);
     final busy = Fake(
@@ -715,6 +769,8 @@ void main() {
       claudeState: 'approval',
     );
     await pumpGroup(tester, busy);
+    await tester.tap(find.byKey(const Key('group-menu')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('group-stop')), findsOneWidget);
     await dispose(tester);
   });

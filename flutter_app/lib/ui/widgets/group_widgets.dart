@@ -152,10 +152,12 @@ class MemberAvatarStack extends StatelessWidget {
     required this.group,
     this.onTap,
     this.max = 4,
+    this.padding = const EdgeInsets.all(4),
   });
   final Group group;
   final VoidCallback? onTap;
   final int max;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
@@ -171,7 +173,7 @@ class MemberAvatarStack extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        padding: padding,
         child: SizedBox(
           width: width,
           height: size + 6,

@@ -484,11 +484,10 @@ class _BarRow extends StatelessWidget {
     required this.label,
     required this.percent,
     required this.value,
-    this.sub = '',
     this.top = '',
   });
-  // `top` sits above the bar (a GPU's model), `sub` below it.
-  final String label, value, sub, top;
+  // `top` is the detail line above the bar (model, temperature, mount).
+  final String label, value, top;
   final double percent;
 
   @override
@@ -549,14 +548,6 @@ class _BarRow extends StatelessWidget {
               ),
             ],
           ),
-          if (sub.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 58, top: 2),
-              child: Text(
-                sub,
-                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-              ),
-            ),
         ],
       ),
     );

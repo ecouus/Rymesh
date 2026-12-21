@@ -112,7 +112,7 @@ class ConversationFooter extends StatelessWidget {
   );
 }
 
-class ConversationTimeline extends StatelessWidget {
+class ConversationTimeline extends StatefulWidget {
   const ConversationTimeline({
     super.key,
     required this.viewportKey,
@@ -135,15 +135,82 @@ class ConversationTimeline extends StatelessWidget {
   final IndexedWidgetBuilder itemBuilder;
 
   @override
-  Widget build(BuildContext context) => CustomScrollView(
-    key: viewportKey,
-    controller: controller,
-    physics: _ConversationScrollPhysics(composerFocus: composerFocus),
-    center: centerKey,
+  State<ConversationTimeline> createState() => _ConversationTimelineState();
+}
+
+class _ConversationTimelineState extends State<ConversationTimeline> {
+  bool _scrolledByUser = false;
+  bool _followComposer = false;
+  double? _height;
+  int _settleRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.composerFocus.addListener(_onComposerFocus);
+    _onComposerFocus();
+  }
+
+  @override
+  void dispose() {
+    widget.composerFocus.removeListener(_onComposerFocus);
+    super.dispose();
+  }
+
+  void _onComposerFocus() {
+    final controller = widget.controller;
+    _followComposer =
+        widget.composerFocus.hasFocus &&
+        (!_scrolledByUser ||
+            (controller.hasClients && controller.position.extentAfter <= 24));
+    if (!_followComposer) _settleRequest++;
+  }
+
+  void _settleAtBottom(int request, [int remaining = 4]) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || request != _settleRequest || !_followComposer) return;
+      final controller = widget.controller;
+      if (!controller.hasClients) return;
+      final position = controller.position;
+      if (position.extentAfter <= 0.5) return;
+      controller.jumpTo(position.maxScrollExtent);
+      if (remaining > 0) _settleAtBottom(request, remaining - 1);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final oldHeight = _height;
+      _height = constraints.maxHeight;
+      if (_followComposer &&
+          oldHeight != null &&
+          constraints.maxHeight < oldHeight) {
+        _settleAtBottom(++_settleRequest);
+      }
+      return NotificationListener<ScrollUpdateNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0 && notification.dragDetails != null) {
+            _scrolledByUser = true;
+            _followComposer = false;
+            _settleRequest++;
+          }
+          return false;
+        },
+        child: _buildTimeline(),
+      );
+    },
+  );
+
+  Widget _buildTimeline() => CustomScrollView(
+    key: widget.viewportKey,
+    controller: widget.controller,
+    physics: _ConversationScrollPhysics(composerFocus: widget.composerFocus),
+    center: widget.centerKey,
     slivers: [
-      if (loadingOlder)
+      if (widget.loadingOlder)
         SliverToBoxAdapter(
-          key: loadingKey,
+          key: widget.loadingKey,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: Center(
@@ -159,23 +226,25 @@ class ConversationTimeline extends StatelessWidget {
             ),
           ),
         ),
-      if (olderCount > 0)
+      if (widget.olderCount > 0)
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           sliver: SliverList(
             delegate: SliverChildBuilderDelegate(
-              (context, index) => itemBuilder(context, olderCount - 1 - index),
-              childCount: olderCount,
+              (context, index) =>
+                  widget.itemBuilder(context, widget.olderCount - 1 - index),
+              childCount: widget.olderCount,
             ),
           ),
         ),
       SliverPadding(
-        key: centerKey,
+        key: widget.centerKey,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
         sliver: SliverList(
           delegate: SliverChildBuilderDelegate(
-            (context, index) => itemBuilder(context, olderCount + index),
-            childCount: currentCount,
+            (context, index) =>
+                widget.itemBuilder(context, widget.olderCount + index),
+            childCount: widget.currentCount,
           ),
         ),
       ),

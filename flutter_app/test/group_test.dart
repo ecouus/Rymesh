@@ -774,6 +774,9 @@ void main() {
         scroll.jumpTo(scroll.position.maxScrollExtent);
         await tester.pumpAndSettle();
         final initialBottom = tester.getBottomLeft(find.text(latest)).dy;
+        // A newly opened transcript may still have an estimated bottom offset.
+        scroll.jumpTo(scroll.position.maxScrollExtent - 160);
+        await tester.pumpAndSettle();
         await tester.tap(field);
         await tester.pumpAndSettle();
 
@@ -788,7 +791,7 @@ void main() {
 
         tester.view.viewInsets = const FakeViewPadding();
         await tester.pumpAndSettle();
-        scroll.jumpTo(scroll.position.maxScrollExtent - 400);
+        await tester.drag(timeline, const Offset(0, 400));
         await tester.pumpAndSettle();
         final historyOffset = scroll.offset;
         await tester.tap(field);

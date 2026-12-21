@@ -744,8 +744,8 @@ func (s *Scheduler) Merge(id string) (*GroupView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.g.Phase != PhaseIdle {
-		return nil, errf(409, "本轮结束后才能合并")
+	if c.g.Phase == PhaseExecute || c.g.Phase == PhaseReview || c.g.Phase == PhasePaused {
+		return nil, errf(409, "执行、审查或暂停时不能合并，等本轮结束后再合并")
 	}
 	var lines []string
 	for _, t := range c.pendingTasks() {

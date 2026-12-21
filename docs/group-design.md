@@ -16,7 +16,7 @@
 
 做：
 - 一个群属于**一台服务器**，成员都是这台服务器上的 Agent（Claude、Codex，以后可加 Hermes 等）。
-- 四个阶段：讨论 → 用户批准方案 → 执行（可并行、可再派一层）→ 主 Agent 审查。
+- 一轮四个阶段：讨论 → 用户批准方案（采纳或批准并执行）→ 执行（可并行、可再派一层）→ 主 Agent 审查；一轮结束群回到 `idle`，用户再发话就是新一轮（见 §14）。
 - 手机 App 里的群列表、群聊页、方案卡片、成员状态；点成员进入它在群里的完整对话。
 
 不做（第二版再说）：
@@ -46,7 +46,7 @@ CREATE TABLE groups (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT '',
   cwd TEXT NOT NULL,                 -- 群的主工作目录（一般是项目根目录）
-  phase TEXT NOT NULL,               -- discuss | awaiting_approval | execute | review | done | paused
+  phase TEXT NOT NULL,               -- discuss | awaiting_approval | execute | review | idle | paused  -- 旧数据的 done 读作 idle
   host TEXT NOT NULL,                -- 主 Agent 的成员名
   settings TEXT NOT NULL DEFAULT '{}', -- 上限，见 §8
   approved_plan_seq INTEGER NOT NULL DEFAULT 0,
@@ -194,8 +194,8 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 
 **审查**：所有交活报告到齐后，调度器把报告和改动摘要一次交给主 Agent，要求输出 `rymesh-review`。
 - `rework` → 打回给对应执行者（在它原来的执行会话里接着做），打回次数有上限。
-- 全部 `pass` → 主 Agent 写总结，群进入 `done`，通知用户。
-- 合并 worktree 不自动做：总结里列出各分支，用户点"合并"时交给主 Agent 去合，合并操作照常走审批。
+- 全部 `pass` → 主 Agent 写总结，本轮结束，群进入 `idle`，通知用户。
+- 合并 worktree 不自动做：未合并的分支记在 `pending_branches`（跨轮累积），用户点"合并"时把全部待合并分支一次交给主 Agent 去合，合并操作照常走审批。
 
 **权限**：所有群任务和普通任务一样，需要审批的操作弹到手机。群的默认权限档在建群时选，
 讨论阶段建议只读（`plan`/只读档），执行阶段用用户选的档。
@@ -228,11 +228,11 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 | GET `/api/groups/{id}/events` | 分页，参数同会话事件（`after`/`before`/`limit`） |
 | GET `/api/groups/{id}/stream` | SSE：群事件 + 成员状态 |
 | POST `/api/groups/{id}/messages` | 用户发言 `{text,request_id}` |
-| POST `/api/groups/{id}/plan` | 让主 Agent 现在出方案 |
-| POST `/api/groups/{id}/approve` | `{plan_seq, edited_text?}` 批准 / 改后批准；`{reject:true,note}` 打回 |
+| POST `/api/groups/{id}/plan` | 让主 Agent 现在出方案（接口保留，App 不再使用：用户直接用文字向主 Agent 要） |
+| POST `/api/groups/{id}/approve` | `{plan_seq, mode?:"execute"(默认)\|"adopt", edited_text?}`：`adopt` 采纳方案，本轮就此结束（回 `idle`，不派活、不建 worktree）；`execute` 批准并执行。`{reject:true,note}` 打回 |
 | POST `/api/groups/{id}/continue` | 达到上限后继续 |
 | POST `/api/groups/{id}/stop`、`/resume` | 停止 / 恢复 |
-| POST `/api/groups/{id}/merge` | 交给主 Agent 合并 worktree |
+| POST `/api/groups/{id}/merge` | 把所有待合并分支（含前几轮的）交给主 Agent 合并；执行、审查、暂停时 409 |
 | GET `/api/groups/{id}/export` | 导出 jsonl |
 
 `bootstrap` 增加 `groups` 摘要，首页能直接显示。
@@ -240,10 +240,12 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 ## 11. App 界面
 
 - 首页对话列表上方加"群"分区（前台可见时每 6 秒刷新）；新建群只要：选目录 → 勾选 Agent（同一种 Agent 可以加多个，自动命名 `codex2`）→ 可选标题；第一个勾选的是主 Agent。
-- 群聊页：一条时间线，成员回复带头像和颜色；@ 交接显示为小标签 "claude → codex · 2/3"；
-  阶段条在顶部（讨论 / 待批准 / 执行 / 审查 / 完成）；方案、派活、审查结论渲染成卡片。
-- 输入框可以点成员头像插入 @；成员条显示每个人的状态（空闲、思考中、等审批），点头像进入它的完整对话。
-- 群设置页（群聊页顶栏图标进入）：每个成员的模型和推理强度（与普通对话同一套列表）、加减成员、换主 Agent、各项上限和执行权限档；保存走 PATCH。
+- 群聊页顶栏：标题 + 标题下一行彩色状态（需要你=橙、干活=绿、空闲=灰）：`空闲` / `第 N 轮 · 讨论中` / `待你批准` / `执行中 x/y` / `审查中` / `已暂停`，有待合并分支时追加 ` · N 个分支待合并`。点状态弹出底部详情（阶段、轮次、各成员状态）。
+- 标题旁是一小排重叠的成员头像（最多 4 个，多的显示 `+n`），正在干活的成员有绿点；点它进入群设置页。顶栏右侧：停止（仅有东西在跑时）/ 恢复（暂停时）和溢出菜单（删除群）。不再有阶段进度条和大头像条。
+- 时间线：成员回复带头像和颜色，点回复旁的头像进入该成员的完整对话；@ 交接显示为小标签 "claude → codex · 2/3"；每轮开始处有分隔线"第 N 轮 · 标题"；方案、派活、审查结论渲染成卡片。
+- 方案卡片按钮：采纳 / 批准并执行 / 改一下再…（改文本后选采纳或批准并执行）/ 打回重来。采纳后卡片标"已采纳"，批准执行后标"已批准"。
+- 输入框上方一行（可横向滑动）：先是情境按钮——有待合并分支时"合并"（带确认）、停在上限且可继续时"继续"——再是各成员的 @ 芯片。没有"出方案"按钮：想要方案就直接对主 Agent 说。
+- 群设置页：每个成员的模型和推理强度（与普通对话同一套列表）、加减成员、换主 Agent、各项上限和执行权限档；保存走 PATCH。
 - 群聊时间线先载入最新 100 条，滑到顶再用 `before` 向前翻页。
 - 办公室页：群里正在干活的成员显示为"在工位上"，主 Agent 坐老板位。
 
@@ -255,6 +257,10 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
   一个打回 → 全部通过。
 - 真机检查按 CLAUDE.md：独立控制台 + 模拟器，记录创建的会话和 worktree 以便清理。
 
+## 12a. 轮次测试补充
+
+- 第 1 轮执行完回到 `idle`，用户再发话开始第 2 轮：上限计数归零、新的 worktree（`r2-…`）、成员群会话沿用；采纳不派活；未合并分支跨轮保留并被一次合并；旧 `done` 数据读作 `idle`。
+
 ## 13. 已定事项（2026-12-21）
 
 1. §8 的默认上限照表中数值。
@@ -262,3 +268,16 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 3. 讨论阶段默认只读（群内会话用只读权限档），执行阶段用建群时选的档。
 4. 主 Agent 不自己合并：审查通过后等用户点"合并"。
 5. 同时干活一律用 git worktree，见 §7。
+
+## 14. 轮次（2026-12-21 改）
+
+群是一轮一轮地用的，`done` 不再是终点：
+
+- **一轮** = 讨论 → （方案）→ 批准 → 执行 → 审查。结束后群回到 `idle`（旧数据里的 `done` 读作 `idle`）。群在 `idle` 时收到用户消息自动开始新一轮；新建群也是 `idle`。
+- **编号**：群有 `round`，事件有 `round` 字段。每轮开头发系统事件 `round_started`（`meta {round, title}`，title 是用户消息前约 30 字），App 渲染成分隔线"第 N 轮 · 标题"。
+- **上限**按轮计：跳数、回复数、继续次数（按用户消息这一根计，每轮新消息从零开始）、打回次数（任务按轮新建）、结构化块重写次数（每轮清零）。
+- **会话**：成员的群会话跨轮保留（有记忆，规则只在第一次交代）；执行会话和 worktree 每轮新建，名字带轮次：`.rymesh/worktrees/<群id>/r<轮次>-<名>`，分支 `rymesh/<群id>/r<轮次>-<名>`。
+- **待合并分支**：上一轮没合并的分支不挡新一轮。群记录跨轮累积的待合并分支，群 JSON 的 `pending_branches` 列出它们；新一轮开始时若还有，发系统事件 `pending_branches`："上一轮还有 N 个分支没合并，新一轮基于当前分支开始"。`/merge` 一次合并全部。
+- **执行/审查中的用户消息**是本轮内的插话（照旧交给被点名的成员或主 Agent），不开新轮；想改方向先点停止。
+- **采纳 vs 执行**：方案卡片上，采纳 = 本轮到此结束（`approve` 事件 `mode:"adopt"`，回 `idle`，不派活、不建 worktree）；批准并执行 = 原流程。主 Agent 写方案时不预设是代码活：不需要动手时，步骤处写"结论 + 理由 + 仍有分歧之处"。
+- `progress {done,total}`：本轮执行任务里已交活的数量 / 总数，供状态行显示"执行中 x/y"。

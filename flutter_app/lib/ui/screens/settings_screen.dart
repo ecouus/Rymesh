@@ -5,7 +5,8 @@ import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -19,6 +20,39 @@ import '../strings.dart';
 import '../theme.dart';
 import '../widgets/app_icon_picker.dart';
 import '../widgets/chrome.dart';
+
+/// Rounded card used on the settings pages: large radius, surface fill, thin
+/// outline.
+class SettingsCard extends StatelessWidget {
+  const SettingsCard({super.key, required this.children, this.margin});
+  final List<Widget> children;
+  final EdgeInsetsGeometry? margin;
+  static const radius = 28.0;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: margin ?? const EdgeInsets.symmetric(vertical: 6),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: colors.outlineVariant, width: 1),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(children: children),
+      ),
+    );
+  }
+}
+
+class _CardDivider extends StatelessWidget {
+  const _CardDivider();
+  @override
+  Widget build(BuildContext context) =>
+      Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant);
+}
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -283,7 +317,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     _sectionHeader(t('connection')),
                     const SizedBox(height: 6),
-                    GroupCard(
+                    SettingsCard(
                       margin: EdgeInsets.zero,
                       children: [
                         TextField(
@@ -314,7 +348,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 12),
                       _sectionHeader(t('authentication')),
                       const SizedBox(height: 6),
-                      GroupCard(
+                      SettingsCard(
                         margin: EdgeInsets.zero,
                         children: [
                           SwitchListTile(
@@ -438,7 +472,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 12),
                       _sectionHeader(t('advanced')),
                       const SizedBox(height: 6),
-                      GroupCard(
+                      SettingsCard(
                         margin: EdgeInsets.zero,
                         children: [
                           TextField(
@@ -677,9 +711,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     if (!await confirm(
-      t('checkUpdate'),
-      '${t('upgradeAvailable')} → $latest\n${t('appUpdateNote')}',
-    ) || !mounted) {
+          t('checkUpdate'),
+          '${t('upgradeAvailable')} → $latest\n${t('appUpdateNote')}',
+        ) ||
+        !mounted) {
       return;
     }
     final progress = ValueNotifier<double?>(null);
@@ -1159,7 +1194,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final rowShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(RymeshTheme.groupRadius),
+      borderRadius: BorderRadius.circular(SettingsCard.radius),
     );
     return Theme(
       data: theme.copyWith(
@@ -1230,8 +1265,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final agentCount = (settings['agents'] as List? ?? const []).length;
     final mode = widget.state.themeMode;
     return [
-      _sectionHeader(t('connection')),
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           _categoryRow(
@@ -1251,8 +1285,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
-      _sectionHeader(t('agents')),
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           _categoryRow(
@@ -1260,16 +1293,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             t('agents'),
             '$agentCount',
             'agents',
-          ),
-          _categoryRow(
-            Icons.palette_outlined,
-            t('interface'),
-            '${t(switch (mode) {
-              ThemeMode.system => 'automatic',
-              ThemeMode.light => 'light',
-              _ => 'dark',
-            })} · ${(api.language.isEmpty ? t('system') : (api.language == 'zh' ? '中文' : 'English'))}',
-            'interface',
           ),
           _categoryRow(
             Icons.tune,
@@ -1282,10 +1305,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       ),
-      _sectionHeader(t('about')),
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
+          _categoryRow(
+            Icons.palette_outlined,
+            t('interface'),
+            '${t(switch (mode) {
+              ThemeMode.system => 'automatic',
+              ThemeMode.light => 'light',
+              _ => 'dark',
+            })} · ${(api.language.isEmpty ? t('system') : (api.language == 'zh' ? '中文' : 'English'))}',
+            'interface',
+            last: true,
+          ),
+        ],
+      ),
+      SettingsCard(
+        margin: EdgeInsets.zero,
+        children: [
+          if (upgradeAvailable(_latestRelease, settings['version']?.toString()))
+            _categoryRow(
+              Icons.auto_awesome_outlined,
+              t('about'),
+              '${t('upgradeAvailable')} → $_latestRelease',
+              'about',
+              accent: true,
+            ),
           _categoryRow(
             Icons.info_outline,
             t('about'),
@@ -1542,12 +1588,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     String subtitle,
     String page, {
     bool last = false,
+    bool accent = false,
   }) {
     final colors = Theme.of(context).colorScheme;
+    final tint = accent ? const Color(0xFF2F6FE4) : colors.onSurface;
     return Column(
       children: [
         InkWell(
-          key: Key('settings-category-$page'),
+          key: Key(
+            accent ? 'settings-update-$page' : 'settings-category-$page',
+          ),
           onTap: () => Navigator.push<void>(
             context,
             MaterialPageRoute(
@@ -1568,53 +1618,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon, size: 20, color: colors.onSurfaceVariant),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      if (subtitle.isNotEmpty)
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 64),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(icon, size: 24, color: tint),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: colors.onSurfaceVariant),
+                          accent ? subtitle : title,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontSize: 17, color: tint),
                         ),
-                    ],
+                        if (!accent && subtitle.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(color: colors.onSurfaceVariant),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
-              ],
+                  Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+                ],
+              ),
             ),
           ),
         ),
-        if (!last)
-          Divider(height: .5, indent: 62, color: colors.outlineVariant),
+        if (!last) Divider(height: 1, color: colors.outlineVariant),
       ],
     );
   }
 
   List<Widget> _keysSectionWidgets() => [
     if (keys.isNotEmpty)
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           for (var i = 0; i < keys.length; i++) ...[
@@ -1645,7 +1693,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     if (detected.any((k) => k['imported'] != true)) ...[
       _sectionHeader(t('importKey')),
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           for (final key in detected.where((k) => k['imported'] != true))
@@ -1889,49 +1937,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ],
       'interface' => [
-        ListTile(
-          title: Text(t('appearance')),
-          trailing: DropdownButton<ThemeMode>(
-            value: widget.state.themeMode,
-            items: [ThemeMode.system, ThemeMode.light, ThemeMode.dark]
-                .map(
-                  (m) => DropdownMenuItem(
-                    value: m,
-                    child: Text(
-                      t(switch (m) {
-                        ThemeMode.system => 'automatic',
-                        ThemeMode.light => 'light',
-                        _ => 'dark',
-                      }),
-                    ),
-                  ),
-                )
-                .toList(),
-            onChanged: (m) async {
-              if (m == null) return;
-              await widget.state.setThemeMode(m);
-              if (mounted) setState(() {});
-            },
-          ),
-        ),
-        ListTile(
-          title: Text(t('language')),
-          trailing: DropdownButton<String>(
-            value: api.language.isEmpty ? 'system' : api.language,
-            items: [
-              DropdownMenuItem(value: 'system', child: Text(t('system'))),
-              const DropdownMenuItem(value: 'zh', child: Text('中文')),
-              const DropdownMenuItem(value: 'en', child: Text('English')),
+        SettingsCard(
+          margin: EdgeInsets.zero,
+          children: [
+            ListTile(
+              title: Text(t('appearance')),
+              trailing: DropdownButton<ThemeMode>(
+                value: widget.state.themeMode,
+                items: [ThemeMode.system, ThemeMode.light, ThemeMode.dark]
+                    .map(
+                      (m) => DropdownMenuItem(
+                        value: m,
+                        child: Text(
+                          t(switch (m) {
+                            ThemeMode.system => 'automatic',
+                            ThemeMode.light => 'light',
+                            _ => 'dark',
+                          }),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (m) async {
+                  if (m == null) return;
+                  await widget.state.setThemeMode(m);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            const _CardDivider(),
+            ListTile(
+              title: Text(t('language')),
+              trailing: DropdownButton<String>(
+                value: api.language.isEmpty ? 'system' : api.language,
+                items: [
+                  DropdownMenuItem(value: 'system', child: Text(t('system'))),
+                  const DropdownMenuItem(value: 'zh', child: Text('中文')),
+                  const DropdownMenuItem(value: 'en', child: Text('English')),
+                ],
+                onChanged: (v) => report(() async {
+                  if (v == null) return;
+                  await widget.state.setLanguage(v == 'system' ? '' : v);
+                  if (mounted) setState(() {});
+                }),
+              ),
+            ),
+            if (defaultTargetPlatform == TargetPlatform.android) ...[
+              const _CardDivider(),
+              const AppIconPicker(),
             ],
-            onChanged: (v) => report(() async {
-              if (v == null) return;
-              await widget.state.setLanguage(v == 'system' ? '' : v);
-              if (mounted) setState(() {});
-            }),
-          ),
+          ],
         ),
-        if (defaultTargetPlatform == TargetPlatform.android)
-          const AppIconPicker(),
       ],
       'agents' => () {
         final list = [...(settings['agents'] as List? ?? const [])]
@@ -2025,7 +2081,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           subtitle: Text(_proxySummary((cfg['proxy'] ?? '').toString())),
           onTap: () => _editProxy((cfg['proxy'] ?? '').toString()),
         ),
-        GroupCard(
+        SettingsCard(
           margin: EdgeInsets.zero,
           children: [
             SwitchListTile(
@@ -2057,9 +2113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final isEn = Localizations.localeOf(context).languageCode == 'en';
     final v = raw.trim();
     if (v.isEmpty || v.toLowerCase() == 'auto') {
-      return isEn
-          ? 'Auto (follow system / shell proxy)'
-          : '自动（跟随系统或终端代理）';
+      return isEn ? 'Auto (follow system / shell proxy)' : '自动（跟随系统或终端代理）';
     }
     if (v.toLowerCase() == 'none' ||
         v.toLowerCase() == 'off' ||
@@ -2122,9 +2176,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 option(
                   'none',
                   isEn ? 'Direct (no proxy)' : '不使用代理',
-                  isEn
-                      ? 'Force agents to connect directly'
-                      : '强制直连，不注入任何代理变量',
+                  isEn ? 'Force agents to connect directly' : '强制直连，不注入任何代理变量',
                 ),
                 option(
                   'custom',
@@ -2202,8 +2254,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   List<Widget> _spaced(List<Widget> items) => [
     for (var i = 0; i < items.length; i++) ...[
-      if (i > 0) const SizedBox(height: 6),
-      items[i],
+      if (i > 0) const SizedBox(height: 14),
+      items[i] is ListTile || items[i] is SwitchListTile
+          ? SettingsCard(margin: EdgeInsets.zero, children: [items[i]])
+          : items[i],
     ],
   ];
 
@@ -2358,7 +2412,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
 
     return [
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           Padding(
@@ -2466,7 +2520,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
       const SizedBox(height: 4),
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           _info(t('accessAddress'), accessUri),
@@ -2491,13 +2545,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.system_update_alt, size: 20),
-            onTap: _checkingApp ? null : () => report(() => checkAppUpdate(version)),
+            onTap: _checkingApp
+                ? null
+                : () => report(() => checkAppUpdate(version)),
           ),
           if (uptimeStr != null) ...[div, _info(t('uptime'), uptimeStr)],
         ],
       ),
       const SizedBox(height: 4),
-      GroupCard(
+      SettingsCard(
         margin: EdgeInsets.zero,
         children: [
           ExpansionTile(

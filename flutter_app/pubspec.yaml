@@ -84,6 +84,7 @@ flutter:
     - assets/agents/pi.png
     - assets/agents/dsh.png
     - assets/agents/agy.png
+    - assets/icons/
     - assets/office/office_a_day.jpg
     - assets/office/sprites/
 

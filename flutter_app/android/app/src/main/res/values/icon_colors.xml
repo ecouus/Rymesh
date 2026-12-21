@@ -1,1 +1,4 @@
-<resources><color name="icon_bg">#000000</color></resources>
+<resources>
+    <color name="icon_bg_white">#FFFFFF</color>
+    <color name="icon_bg_black">#000000</color>
+</resources>

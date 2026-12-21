@@ -17,6 +17,7 @@ import '../../state/app_state.dart';
 import '../../state/update.dart';
 import '../strings.dart';
 import '../theme.dart';
+import '../widgets/app_icon_picker.dart';
 import '../widgets/chrome.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -1929,6 +1930,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             }),
           ),
         ),
+        if (defaultTargetPlatform == TargetPlatform.android)
+          const AppIconPicker(),
       ],
       'agents' => () {
         final list = [...(settings['agents'] as List? ?? const [])]

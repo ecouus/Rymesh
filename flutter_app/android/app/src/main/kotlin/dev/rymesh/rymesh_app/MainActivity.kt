@@ -1,5 +1,6 @@
 package dev.rymesh.rymesh_app
 
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
 import android.content.pm.PackageManager
@@ -57,6 +58,14 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "startConsole" -> startConsole(result)
+                "getAppIcon" -> result.success(if (iconEnabled("IconBlack")) "black" else "white")
+                "setAppIcon" -> {
+                    val name = call.argument<String>("name")
+                    if (name == "white" || name == "black") {
+                        setAppIcon(name)
+                        result.success(name)
+                    } else result.error("bad_icon", "unknown icon", null)
+                }
                 "installApk" -> installApk(call.argument<String>("path"), result)
                 else -> result.notImplemented()
             }
@@ -125,6 +134,24 @@ class MainActivity : FlutterActivity() {
     // nodes now download releases from GitHub, so free the space.
     private fun removeOldNodeBinaries() {
         File(filesDir, "data/dist").deleteRecursively()
+    }
+
+    private fun alias(name: String) = ComponentName(this, "dev.rymesh.rymesh_app.$name")
+
+    private fun iconEnabled(name: String): Boolean {
+        val state = packageManager.getComponentEnabledSetting(alias(name))
+        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    }
+
+    // Enable the new launcher alias before disabling the old one, so the app
+    // never has zero launcher entries. DONT_KILL_APP keeps this process alive.
+    private fun setAppIcon(name: String) {
+        val on = if (name == "black") "IconBlack" else "IconWhite"
+        val off = if (name == "black") "IconWhite" else "IconBlack"
+        packageManager.setComponentEnabledSetting(alias(on),
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+        packageManager.setComponentEnabledSetting(alias(off),
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
     }
 
     private fun installApk(path: String?, result: MethodChannel.Result) {

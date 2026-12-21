@@ -315,10 +315,7 @@ class EventTile extends StatelessWidget {
                   blockquotePadding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
                   blockquoteDecoration: BoxDecoration(
                     border: Border(
-                      left: BorderSide(
-                        color: scheme.outlineVariant,
-                        width: 3,
-                      ),
+                      left: BorderSide(color: scheme.outlineVariant, width: 3),
                     ),
                   ),
                   horizontalRuleDecoration: BoxDecoration(

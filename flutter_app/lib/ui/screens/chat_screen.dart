@@ -2986,6 +2986,20 @@ class _HistorySheetState extends State<_HistorySheet> {
   }
 }
 
+/// Opens the shared directory picker and returns the chosen path, if any.
+Future<String?> pickDirectory(
+  BuildContext context, {
+  required RymeshApi api,
+  required String node,
+  required String initialPath,
+}) => showModalBottomSheet<String>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (_) =>
+      _DirectoryPickerSheet(api: api, node: node, initialPath: initialPath),
+);
+
 class _DirectoryPickerSheet extends StatefulWidget {
   const _DirectoryPickerSheet({
     required this.api,

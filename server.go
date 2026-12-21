@@ -21,6 +21,7 @@ import (
 
 	"rymesh/internal/agent"
 	"rymesh/internal/config"
+	"rymesh/internal/group"
 	"rymesh/internal/i18n"
 	"rymesh/internal/importer"
 	"rymesh/internal/ingest"
@@ -64,8 +65,9 @@ type Server struct {
 	// unbounded number of open tabs (or a reconnect loop) would starve every
 	// other request. The client falls back to polling on 503.
 	streamSem chan struct{}
-	terms     *termManager // shells for the terminal view (terminal.go)
-	upd       updateState  // newest GitHub release (hubupdate.go)
+	terms     *termManager     // shells for the terminal view (terminal.go)
+	upd       updateState      // newest GitHub release (hubupdate.go)
+	groups    *group.Scheduler // group collaboration (server_groups.go)
 }
 
 func newServer(cfg *config.Config, cfgPath string, st *store.Store, logger *log.Logger, bindAddrs []string) *Server {
@@ -86,6 +88,7 @@ func newServer(cfg *config.Config, cfgPath string, st *store.Store, logger *log.
 	s.ing = ingest.NewIngestor(st, cfg.DataDir, logger)
 	s.ing.OnDone = func() { s.schedule() }
 	s.imp = importer.NewImporter(st, logger, cfg.ImportExcludeRoots, cfg.ImportHistoryLimit)
+	s.initGroups()
 	s.routes()
 	s.rotateTicket()
 	// One-time shrink of tool output stored before the size cap existed.
@@ -200,6 +203,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/terminals/{id}/input", s.authed(s.handleTermInput))
 	m.HandleFunc("POST /api/terminals/{id}/resize", s.authed(s.handleTermResize))
 	m.HandleFunc("DELETE /api/terminals/{id}", s.authed(s.handleTermClose))
+	s.groupRoutes()
 	m.HandleFunc("/n/{node}/api/{rest...}", s.authed(s.handleNodeProxy))
 
 	// Updates act on the Codex/Claude CLIs, not on this console. "Restart"
@@ -321,6 +325,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			"hermes": agent.HermesProfiles, "agy": agent.AgyProfiles,
 			"pi": agent.PiProfiles, "dsh": agent.DshProfiles,
 		},
+		"groups":        s.groups.List(),
 		"tasks":         mergeTasks(active, recent, 80),
 		"permissions":   perms,
 		"counts":        counts,

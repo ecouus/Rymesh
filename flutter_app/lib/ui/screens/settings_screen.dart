@@ -985,8 +985,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> importFile() async {
     final file = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['rymesh'],
+      type: FileType.any,
       withData: true,
     );
     if (file == null) return;

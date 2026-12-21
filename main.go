@@ -207,6 +207,7 @@ func serveMain(args []string) int {
 	}
 	go srv.pruneTrashLoop()
 	srv.ing.Reconcile()
+	srv.groups.Recover()
 	srv.schedule()
 
 	// Every request's context derives from baseCtx. Shutdown alone waits for

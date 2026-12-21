@@ -166,6 +166,7 @@ class Bootstrap {
     this.profiles = const {},
     this.tasks = const [],
     this.permissions = const [],
+    this.groups = const [],
     this.raw = const {},
   });
   final List<Agent> agents;
@@ -174,6 +175,20 @@ class Bootstrap {
   final Json config, profiles, raw;
   final List<Task> tasks;
   final List<Json> permissions;
+  final List<Group> groups;
+
+  /// The same bootstrap with another group list (home auto-refresh).
+  Bootstrap withGroups(List<Group> next) => Bootstrap(
+    agents,
+    sessions,
+    csrf,
+    config,
+    profiles: profiles,
+    tasks: tasks,
+    permissions: permissions,
+    groups: next,
+    raw: raw,
+  );
 
   Json toSnapshotJson() {
     final rawSessions =
@@ -187,6 +202,7 @@ class Bootstrap {
       'sessions': rawSessions.take(60).toList(),
       'config': config,
       'profiles': profiles,
+      'groups': raw['groups'] is List ? raw['groups'] : const [],
     };
   }
 
@@ -211,6 +227,7 @@ class Bootstrap {
     profiles: Json.from(j['profiles'] as Map? ?? const {}),
     tasks: _list(j['tasks'], Task.fromJson),
     permissions: _list(j['permissions'], (v) => v),
+    groups: _list(j['groups'], Group.fromJson),
     raw: j,
   );
 }
@@ -338,6 +355,222 @@ class MachineStats {
     );
   }
 }
+
+/// Phases a group moves through in a round. `idle` is the resting state
+/// between rounds (older servers said `done`, read as idle).
+const groupPhases = [
+  'discuss',
+  'awaiting_approval',
+  'execute',
+  'review',
+  'idle',
+];
+
+class GroupSettings {
+  const GroupSettings({
+    this.maxHops = 3,
+    this.maxReplies = 10,
+    this.maxContinue = 5,
+    this.maxParallel = 3,
+    this.maxDepth = 2,
+    this.maxRework = 2,
+    this.blockRetry = 2,
+    this.profile = '',
+  });
+  final int maxHops, maxReplies, maxContinue, maxParallel, maxDepth;
+  final int maxRework, blockRetry;
+  final String profile;
+  factory GroupSettings.fromJson(Json j) => GroupSettings(
+    maxHops: _int(j['max_hops'], 3),
+    maxReplies: _int(j['max_replies'], 10),
+    maxContinue: _int(j['max_continue'], 5),
+    maxParallel: _int(j['max_parallel'], 3),
+    maxDepth: _int(j['max_depth'], 2),
+    maxRework: _int(j['max_rework'], 2),
+    blockRetry: _int(j['block_retry'], 2),
+    profile: j['profile']?.toString() ?? '',
+  );
+}
+
+class GroupMember {
+  const GroupMember(
+    this.name,
+    this.agent,
+    this.sessionId,
+    this.role,
+    this.model,
+    this.effort,
+    this.state,
+  );
+  final String name, agent, sessionId, role, model, effort, state;
+  bool get isHost => role == 'host';
+  bool get busy => state == 'running' || state == 'queued';
+  factory GroupMember.fromJson(Json j) {
+    final settings = j['settings'] is Map
+        ? Json.from(j['settings'] as Map)
+        : const <String, dynamic>{};
+    return GroupMember(
+      j['name']?.toString() ?? '',
+      j['agent']?.toString() ?? '',
+      j['session_id']?.toString() ?? '',
+      j['role']?.toString() ?? 'member',
+      settings['model']?.toString() ?? '',
+      settings['effort']?.toString() ?? '',
+      j['state']?.toString() ?? 'idle',
+    );
+  }
+}
+
+/// Finished / total executor tasks of the current round.
+class GroupProgress {
+  const GroupProgress([this.done = 0, this.total = 0]);
+  final int done, total;
+}
+
+class Group {
+  const Group({
+    required this.id,
+    this.title = '',
+    this.cwd = '',
+    this.phase = 'idle',
+    this.host = '',
+    this.settings = const GroupSettings(),
+    this.members = const [],
+    this.approvedPlanSeq = 0,
+    this.lastSeq = 0,
+    this.needsYou = false,
+    this.merged = false,
+    this.round = 0,
+    this.pendingBranches = const [],
+    this.progress = const GroupProgress(),
+    this.unread = 0,
+    this.createdAt = '',
+    this.updatedAt = '',
+  });
+  final String id, title, cwd, phase, host, createdAt, updatedAt;
+  final GroupSettings settings;
+  final List<GroupMember> members;
+  final int approvedPlanSeq, lastSeq, unread, round;
+  final bool needsYou, merged;
+  final List<String> pendingBranches;
+  final GroupProgress progress;
+
+  /// Everything a group row shows; equal signatures need no rebuild.
+  String get signature => [
+    id,
+    title,
+    phase,
+    host,
+    lastSeq,
+    needsYou,
+    merged,
+    round,
+    pendingBranches.join(','),
+    '${progress.done}/${progress.total}',
+    unread,
+    updatedAt,
+    for (final m in members) '${m.name}:${m.state}:${m.role}',
+  ].join('|');
+  GroupMember? member(String name) =>
+      members.where((m) => m.name == name).firstOrNull;
+  factory Group.fromJson(Json j) => Group(
+    id: j['id']?.toString() ?? '',
+    title: j['title']?.toString() ?? '',
+    cwd: j['cwd']?.toString() ?? '',
+    phase: _phase(j['phase']),
+    host: j['host']?.toString() ?? '',
+    settings: GroupSettings.fromJson(
+      j['settings'] is Map ? Json.from(j['settings'] as Map) : const {},
+    ),
+    members: (j['members'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => GroupMember.fromJson(Json.from(e)))
+        .toList(),
+    approvedPlanSeq: _int(j['approved_plan_seq'], 0),
+    lastSeq: _int(j['last_seq'], 0),
+    needsYou: j['needs_you'] == true,
+    merged: j['merged'] == true,
+    round: _int(j['round'], 0),
+    pendingBranches: (j['pending_branches'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList(),
+    progress: j['progress'] is Map
+        ? GroupProgress(
+            _int((j['progress'] as Map)['done'], 0),
+            _int((j['progress'] as Map)['total'], 0),
+          )
+        : const GroupProgress(),
+    unread: _int(j['unread'], 0),
+    createdAt: j['created_at']?.toString() ?? '',
+    updatedAt: j['updated_at']?.toString() ?? '',
+  );
+}
+
+String _phase(dynamic v) {
+  final p = v?.toString() ?? 'idle';
+  return p == 'done' ? 'idle' : p;
+}
+
+class GroupEvent {
+  const GroupEvent({
+    required this.seq,
+    this.groupId = '',
+    this.kind = 'unknown',
+    this.root = 0,
+    this.sender = '',
+    this.target = '',
+    this.hop = 0,
+    this.depth = 0,
+    this.taskId = '',
+    this.body = '',
+    this.meta = const {},
+    this.ts = '',
+    this.round = 0,
+  });
+  final int seq, root, hop, depth, round;
+  final String groupId, kind, sender, target, taskId, body, ts;
+  final Json meta;
+
+  GroupEvent withBody(String b) => GroupEvent(
+    seq: seq,
+    groupId: groupId,
+    kind: kind,
+    root: root,
+    sender: sender,
+    target: target,
+    hop: hop,
+    depth: depth,
+    taskId: taskId,
+    body: b,
+    meta: meta,
+    ts: ts,
+    round: round,
+  );
+
+  bool get fromUser => sender == 'user';
+  bool get fromSystem => sender == 'system';
+
+  /// Events that never show on the timeline (quiet replies).
+  bool get hidden => kind == 'msg' && meta['quiet'] == true;
+
+  factory GroupEvent.fromJson(Json j) => GroupEvent(
+    seq: _int(j['seq'], 0),
+    groupId: j['group_id']?.toString() ?? '',
+    kind: j['kind']?.toString() ?? 'unknown',
+    root: _int(j['root'], 0),
+    sender: j['sender']?.toString() ?? '',
+    target: j['target']?.toString() ?? '',
+    hop: _int(j['hop'], 0),
+    depth: _int(j['depth'], 0),
+    taskId: j['task_id']?.toString() ?? '',
+    body: j['body']?.toString() ?? '',
+    meta: j['meta'] is Map ? Json.from(j['meta'] as Map) : const {},
+    ts: j['ts']?.toString() ?? '',
+    round: _int(j['round'], 0),
+  );
+}
+
+int _int(dynamic v, int fallback) => (v as num?)?.toInt() ?? fallback;
 
 List<T> _list<T>(dynamic v, T Function(Json) parse) =>
     (v as List? ?? const []).map((e) => parse(Json.from(e as Map))).toList();

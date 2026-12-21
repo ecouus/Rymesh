@@ -597,6 +597,14 @@ class _OfficeScreenState extends State<OfficeScreen>
     }
   }
 
+  /// Agent names that have a running group member (never throws on odd data).
+  static Set<String> _groupWorkingAgents(Bootstrap data) => {
+    for (final group in data.groups)
+      if (group.phase != 'paused' && group.phase != 'idle')
+        for (final member in group.members)
+          if (member.state == 'running') member.agent,
+  };
+
   List<_OfficeAgentStatus> _agentStatuses(Bootstrap data, List<Json> requests) {
     final sessionsById = {
       for (final session in data.sessions) session.id: session,
@@ -634,6 +642,8 @@ class _OfficeScreenState extends State<OfficeScreen>
           workingByAgent.putIfAbsent(session.agent, () => session);
       }
     }
+    // Members of a group that is working sit at their agent's desk.
+    final groupWorking = _groupWorkingAgents(data);
     return [
       for (final agent in data.agents.where((agent) => agent.available))
         _OfficeAgentStatus(
@@ -643,7 +653,8 @@ class _OfficeScreenState extends State<OfficeScreen>
               : requestSessions.containsKey(agent.name) ||
                     waitingByAgent.containsKey(agent.name)
               ? _ActorState.waiting
-              : workingByAgent.containsKey(agent.name)
+              : workingByAgent.containsKey(agent.name) ||
+                    groupWorking.contains(agent.name)
               ? _ActorState.working
               : _ActorState.idle,
           requestSessions[agent.name] ??
@@ -1230,8 +1241,17 @@ class _OfficeScreenState extends State<OfficeScreen>
       for (final id in runningSessionIds)
         if (sessionsById[id] != null) sessionsById[id]!,
     ];
+    // The lead of a working group counts as running so the boss keeps typing.
+    final groupLeadRunning = [
+      for (final group in b?.groups ?? const <Group>[])
+        if (group.phase != 'paused' &&
+            group.phase != 'idle' &&
+            group.member(group.host)?.state == 'running')
+          group,
+    ].length;
     final runningCount =
-        b?.tasks.where((task) => task.status == 'running').length ?? 0;
+        (b?.tasks.where((task) => task.status == 'running').length ?? 0) +
+        groupLeadRunning;
     final approvalSessions = approvals
         .map((request) => request['session_id'])
         .toSet();

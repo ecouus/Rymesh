@@ -127,6 +127,11 @@ type Store struct {
 
 	vaultMu  sync.Mutex
 	vaultKey []byte // seals private keys (vaultseal.go)
+
+	// OnTaskFinished, when set before the store is shared, is called after a
+	// task reaches a terminal status (any path). The group scheduler uses it
+	// to collect a member's reply. It must not block.
+	OnTaskFinished func(taskID string)
 }
 
 // Changed returns a channel that is closed at the next change.
@@ -257,7 +262,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS permissions_status_idx ON permissions(status, created_at)`,
 		`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
 	}
-	for _, q := range append(stmts, vaultSchema...) {
+	for _, q := range append(append(stmts, vaultSchema...), groupSchema...) {
 		if _, err := s.DB.Exec(q); err != nil {
 			return fmt.Errorf("migrate: %w\n%s", err, q)
 		}
@@ -267,6 +272,7 @@ func (s *Store) migrate() error {
 	for _, c := range []struct{ table, column, def string }{
 		{"permissions", "kind", `TEXT NOT NULL DEFAULT 'permission'`},
 		{"permissions", "detail", `TEXT NOT NULL DEFAULT ''`},
+		{"group_events", "round", `INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := s.addColumn(c.table, c.column, c.def); err != nil {
 			return err
@@ -683,6 +689,9 @@ func (s *Store) FinishTaskIfPending(id, status, errMsg string) (bool, error) {
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if err == nil && n > 0 && s.OnTaskFinished != nil {
+		s.OnTaskFinished(id)
+	}
 	return n > 0, err
 }
 
@@ -697,6 +706,9 @@ func (s *Store) FinishTask(id, status string, exitCode *int, errMsg, endedAt str
 		WHERE id=? AND status NOT IN (?,?,?,?)`,
 		status, exitCode, errMsg, endedAt, id,
 		StatusCompleted, StatusFailed, StatusCancelled, StatusInterrupted)
+	if err == nil && s.OnTaskFinished != nil {
+		s.OnTaskFinished(id)
+	}
 	return err
 }
 

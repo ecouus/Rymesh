@@ -8,15 +8,21 @@ import '../../api/models.dart';
 import '../../state/app_state.dart';
 import '../strings.dart';
 import '../theme.dart';
+import '../widgets/group_widgets.dart';
 import '../widgets/home_hero.dart';
 import '../widgets/link_indicator.dart';
 import '../widgets/liquid_glass_nav.dart';
 import '../widgets/motion.dart';
 import 'chat_screen.dart';
 import 'files_screen.dart';
+import 'group_create_screen.dart';
+import 'group_screen.dart';
 import 'office_screen.dart';
 import 'terminal_screen.dart';
 import 'settings_screen.dart';
+
+/// How often the home screen refreshes its group list.
+const kGroupRefresh = Duration(seconds: 6);
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.state});
@@ -25,7 +31,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Bootstrap? bootstrap;
   List<Node> nodes = [];
   List<String> _agentOrder = [];
@@ -48,6 +54,9 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Json> pendingApprovals = [];
   Timer? approvalTimer;
   Timer? _deviceStatusTimer;
+  Timer? _groupTimer;
+  bool _foreground = true;
+  bool _groupsRefreshing = false;
 
   @override
   void initState() {
@@ -63,6 +72,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     });
     load();
+    WidgetsBinding.instance.addObserver(this);
+    _groupTimer = Timer.periodic(kGroupRefresh, (_) => refreshGroups());
     approvalTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       refreshApprovals();
       if (tabIndex == 1 && current != null) refreshBootstrap(current!);
@@ -71,6 +82,46 @@ class _HomeScreenState extends State<HomeScreen> {
     _deviceStatusTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       refreshDevices();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) unawaited(refreshGroups());
+  }
+
+  /// Polls the group list while the home list is on screen and the app is in
+  /// the foreground; rebuilds only when a visible field changed.
+  Future<void> refreshGroups() async {
+    final node = current;
+    final data = bootstrap;
+    if (!mounted ||
+        !_foreground ||
+        _groupsRefreshing ||
+        loading ||
+        node == null ||
+        data == null ||
+        tabIndex != 0 ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _groupsRefreshing = true;
+    try {
+      final fresh = await widget.state.api!.groups(node: node);
+      if (!mounted || current != node || bootstrap == null) return;
+      final old = bootstrap!.groups;
+      final same =
+          old.length == fresh.length &&
+          [
+            for (var i = 0; i < old.length; i++)
+              old[i].signature == fresh[i].signature,
+          ].every((e) => e);
+      if (!same) setState(() => bootstrap = bootstrap!.withGroups(fresh));
+    } catch (_) {
+      // Keep the list we have; the next tick tries again.
+    } finally {
+      _groupsRefreshing = false;
+    }
   }
 
   void _setLink(NodeLink link) {
@@ -276,6 +327,81 @@ class _HomeScreenState extends State<HomeScreen> {
     await refreshBootstrap(node);
   }
 
+  Future<void> openGroup(Group group, String node, Bootstrap data) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => GroupScreen(
+          api: widget.state.api!,
+          group: group,
+          node: node,
+          data: data,
+        ),
+      ),
+    );
+    await refreshBootstrap(node);
+  }
+
+  Future<void> createGroup(String node, Bootstrap data) async {
+    final name = nodes.where((n) => n.id == node).firstOrNull?.name ?? node;
+    final group = await Navigator.push<Group>(
+      context,
+      MaterialPageRoute<Group>(
+        builder: (_) => GroupCreateScreen(
+          api: widget.state.api!,
+          node: node,
+          nodeName: name,
+          data: data,
+        ),
+      ),
+    );
+    if (group != null && mounted) await openGroup(group, node, data);
+  }
+
+  Widget _groupSection(BuildContext c, Bootstrap b) {
+    final q = query.toLowerCase();
+    final groups = b.groups
+        .where((g) => q.isEmpty || g.title.toLowerCase().contains(q))
+        .toList();
+    if (q.isNotEmpty && groups.isEmpty) return const SizedBox.shrink();
+    return Column(
+      key: const Key('home-group-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  S.of(c, 'grpSection'),
+                  style: Theme.of(c).textTheme.labelLarge?.copyWith(
+                    color: Theme.of(c).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const Key('home-group-new'),
+                tooltip: S.of(c, 'grpNew'),
+                icon: const Icon(Icons.group_add_outlined, size: 22),
+                onPressed: loading || current == null
+                    ? null
+                    : () => createGroup(current!, b),
+              ),
+            ],
+          ),
+        ),
+        for (final g in groups)
+          GroupRow(
+            key: Key('group-row-${g.id}'),
+            group: g,
+            onTap: loading ? null : () => openGroup(g, current!, b),
+          ),
+        const SizedBox(height: 4),
+      ],
+    );
+  }
+
   Future<void> openApproval(Json approval) async {
     final node = approval['_node']?.toString() ?? current;
     final id = approval['session_id']?.toString();
@@ -303,6 +429,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _groupTimer?.cancel();
     _pageController.dispose();
     _pageProgress.dispose();
     approvalTimer?.cancel();
@@ -342,6 +470,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+      _groupSection(c, b),
       if (q.isEmpty && visibleAgents.length > 1)
         ReorderableListView.builder(
           key: const Key('home-agent-order'),

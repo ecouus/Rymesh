@@ -685,6 +685,243 @@ class RymeshApi {
     return out;
   }
 
+  // ---- Groups -------------------------------------------------------------
+
+  String _g(String id) => '/api/groups/${Uri.encodeComponent(id)}';
+
+  Future<List<Group>> groups({String node = 'local'}) async {
+    final d = await _request('GET', '/api/groups', node: node);
+    return _list(d['groups'], Group.fromJson);
+  }
+
+  Future<Group> createGroup({
+    required String title,
+    required String cwd,
+    required List<Json> members,
+    Json? settings,
+    String node = 'local',
+  }) async {
+    final d = await _request(
+      'POST',
+      '/api/groups',
+      body: {
+        'title': title,
+        'cwd': cwd,
+        'members': members,
+        if (settings != null) 'settings': settings,
+      },
+      node: node,
+    );
+    return Group.fromJson(Json.from(d['group'] as Map));
+  }
+
+  Future<Group> group(String id, {String node = 'local'}) async {
+    final d = await _request('GET', _g(id), node: node);
+    return Group.fromJson(Json.from((d['group'] ?? d) as Map));
+  }
+
+  Future<Group> patchGroup(
+    String id,
+    Json patch, {
+    String node = 'local',
+  }) async {
+    final d = await _request('PATCH', _g(id), body: patch, node: node);
+    return Group.fromJson(Json.from((d['group'] ?? d) as Map));
+  }
+
+  Future<void> deleteGroup(String id, {String node = 'local'}) async {
+    await _request('DELETE', _g(id), node: node);
+  }
+
+  Future<({List<GroupEvent> events, bool hasMore})> groupEvents(
+    String id, {
+    int? after,
+    int? before,
+    int limit = 200,
+    String node = 'local',
+  }) async {
+    // Neither cursor: the newest page (has_more says older ones exist).
+    final q = before != null
+        ? '?before=$before&limit=$limit'
+        : after != null
+        ? '?after=$after&limit=$limit'
+        : '?limit=$limit';
+    final d = await _request('GET', '${_g(id)}/events$q', node: node);
+    return (
+      events: _list(d['events'], GroupEvent.fromJson),
+      hasMore: d['has_more'] == true,
+    );
+  }
+
+  Future<GroupEvent?> sendGroupMessage(
+    String id,
+    String text, {
+    String? requestId,
+    String node = 'local',
+  }) async {
+    final d = await _request(
+      'POST',
+      '${_g(id)}/messages',
+      body: {
+        'text': text,
+        'request_id':
+            requestId ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      },
+      node: node,
+    );
+    return d['event'] is Map
+        ? GroupEvent.fromJson(Json.from(d['event'] as Map))
+        : null;
+  }
+
+  /// Plain action posts: `continue`, `stop`, `resume`, `merge`.
+  Future<void> groupAction(
+    String id,
+    String action, {
+    String node = 'local',
+  }) async {
+    await _request('POST', '${_g(id)}/$action', body: const {}, node: node);
+  }
+
+  Future<void> approveGroupPlan(
+    String id,
+    int planSeq, {
+    String? editedText,
+    String mode = 'execute',
+    String node = 'local',
+  }) async {
+    await _request(
+      'POST',
+      '${_g(id)}/approve',
+      body: {
+        'plan_seq': planSeq,
+        'mode': mode,
+        if (editedText != null) 'edited_text': editedText,
+      },
+      node: node,
+    );
+  }
+
+  Future<void> rejectGroupPlan(
+    String id,
+    String note, {
+    String node = 'local',
+  }) async {
+    await _request(
+      'POST',
+      '${_g(id)}/approve',
+      body: {'reject': true, 'note': note},
+      node: node,
+    );
+  }
+
+  /// Live group events. [onGroup] receives the refreshed group snapshot.
+  Stream<GroupEvent> watchGroup(
+    String id, {
+    int after = 0,
+    String node = 'local',
+    Duration retry = const Duration(seconds: 2),
+    void Function(Group)? onGroup,
+  }) {
+    final abort = Completer<void>();
+    late final StreamController<GroupEvent> controller;
+    controller = StreamController<GroupEvent>(
+      onListen: () async {
+        try {
+          await _watchGroup(id, after, node, retry, onGroup, abort).forEach((
+            event,
+          ) {
+            if (!abort.isCompleted) controller.add(event);
+          });
+        } finally {
+          unawaited(controller.close());
+        }
+      },
+      onCancel: abort.complete,
+    );
+    return controller.stream;
+  }
+
+  Stream<GroupEvent> _watchGroup(
+    String id,
+    int after,
+    String node,
+    Duration retry,
+    void Function(Group)? onGroup,
+    Completer<void> abort,
+  ) async* {
+    var cursor = after;
+    while (!abort.isCompleted) {
+      try {
+        final req =
+            http.AbortableRequest(
+                'GET',
+                _uri('${_g(id)}/stream?after=$cursor', node),
+                abortTrigger: abort.future,
+              )
+              ..followRedirects = false
+              ..headers.addAll({
+                'Accept': 'text/event-stream',
+                'Last-Event-ID': '$cursor',
+                if (_cookie != null) 'Cookie': _cookie!,
+              });
+        final response = await _client.send(req);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw HttpException('SSE HTTP ${response.statusCode}');
+        }
+        final parser = SseParser();
+        await for (final chunk in response.stream.transform(utf8.decoder)) {
+          parser.add(chunk);
+          for (final frame in parser.takeFrames()) {
+            switch (frame.event) {
+              case 'hello':
+                final high =
+                    (decodeSseData(frame)['last_seq'] as num?)?.toInt() ??
+                    cursor;
+                var more = high > cursor;
+                while (more) {
+                  final page = await groupEvents(
+                    id,
+                    after: cursor,
+                    limit: 500,
+                    node: node,
+                  );
+                  for (final event in page.events) {
+                    if (event.seq > cursor) {
+                      cursor = event.seq;
+                      yield event;
+                    }
+                  }
+                  more = page.hasMore && page.events.isNotEmpty;
+                }
+              case 'group':
+                final data = decodeSseData(frame);
+                final raw = data['group'];
+                onGroup?.call(
+                  Group.fromJson(raw is Map ? Json.from(raw) : data),
+                );
+              case 'message':
+                final event = GroupEvent.fromJson(decodeSseData(frame));
+                if (event.seq > cursor) {
+                  cursor = event.seq;
+                  yield event;
+                }
+              case 'error':
+                throw HttpException(
+                  decodeSseData(frame)['error']?.toString() ?? 'Stream error',
+                );
+            }
+          }
+        }
+      } catch (_) {
+        // Fall through to the retry delay below.
+      }
+      if (!abort.isCompleted) {
+        await Future.any([Future<void>.delayed(retry), abort.future]);
+      }
+    }
+  }
+
   Stream<ConversationEvent> watch(
     String id, {
     int after = 0,

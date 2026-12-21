@@ -504,8 +504,6 @@ class _BarRow extends StatelessWidget {
               padding: const EdgeInsets.only(left: 58, bottom: 2),
               child: Text(
                 top,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
               ),
             ),
@@ -556,8 +554,6 @@ class _BarRow extends StatelessWidget {
               padding: const EdgeInsets.only(left: 58, top: 2),
               child: Text(
                 sub,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
               ),
             ),

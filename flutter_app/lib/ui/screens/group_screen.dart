@@ -860,6 +860,27 @@ class _Markdown extends StatelessWidget {
         p: TextStyle(fontSize: 15, height: 1.5, color: scheme.onSurface),
         pPadding: const EdgeInsets.only(bottom: 6),
         blockSpacing: 6,
+        strong: TextStyle(
+          fontWeight: FontWeight.w700,
+          color: scheme.onSurface,
+        ),
+        code: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 14,
+          color: scheme.onSurfaceVariant,
+          backgroundColor: Colors.transparent,
+        ),
+        codeblockPadding: const EdgeInsets.all(12),
+        codeblockDecoration: BoxDecoration(
+          color: scheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        listBullet: TextStyle(
+          fontSize: 15,
+          height: 1.5,
+          color: scheme.onSurface,
+        ),
+        blockquote: TextStyle(color: scheme.onSurfaceVariant),
       ),
     );
   }

@@ -8,12 +8,15 @@ import '../../api/models.dart';
 import '../../state/app_state.dart';
 import '../strings.dart';
 import '../theme.dart';
+import '../widgets/group_widgets.dart';
 import '../widgets/home_hero.dart';
 import '../widgets/link_indicator.dart';
 import '../widgets/liquid_glass_nav.dart';
 import '../widgets/motion.dart';
 import 'chat_screen.dart';
 import 'files_screen.dart';
+import 'group_create_screen.dart';
+import 'group_screen.dart';
 import 'office_screen.dart';
 import 'terminal_screen.dart';
 import 'settings_screen.dart';
@@ -276,6 +279,81 @@ class _HomeScreenState extends State<HomeScreen> {
     await refreshBootstrap(node);
   }
 
+  Future<void> openGroup(Group group, String node, Bootstrap data) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => GroupScreen(
+          api: widget.state.api!,
+          group: group,
+          node: node,
+          data: data,
+        ),
+      ),
+    );
+    await refreshBootstrap(node);
+  }
+
+  Future<void> createGroup(String node, Bootstrap data) async {
+    final name = nodes.where((n) => n.id == node).firstOrNull?.name ?? node;
+    final group = await Navigator.push<Group>(
+      context,
+      MaterialPageRoute<Group>(
+        builder: (_) => GroupCreateScreen(
+          api: widget.state.api!,
+          node: node,
+          nodeName: name,
+          data: data,
+        ),
+      ),
+    );
+    if (group != null && mounted) await openGroup(group, node, data);
+  }
+
+  Widget _groupSection(BuildContext c, Bootstrap b) {
+    final q = query.toLowerCase();
+    final groups = b.groups
+        .where((g) => q.isEmpty || g.title.toLowerCase().contains(q))
+        .toList();
+    if (q.isNotEmpty && groups.isEmpty) return const SizedBox.shrink();
+    return Column(
+      key: const Key('home-group-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  S.of(c, 'grpSection'),
+                  style: Theme.of(c).textTheme.labelLarge?.copyWith(
+                    color: Theme.of(c).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const Key('home-group-new'),
+                tooltip: S.of(c, 'grpNew'),
+                icon: const Icon(Icons.group_add_outlined, size: 22),
+                onPressed: loading || current == null
+                    ? null
+                    : () => createGroup(current!, b),
+              ),
+            ],
+          ),
+        ),
+        for (final g in groups)
+          GroupRow(
+            key: Key('group-row-${g.id}'),
+            group: g,
+            onTap: loading ? null : () => openGroup(g, current!, b),
+          ),
+        const SizedBox(height: 4),
+      ],
+    );
+  }
+
   Future<void> openApproval(Json approval) async {
     final node = approval['_node']?.toString() ?? current;
     final id = approval['session_id']?.toString();
@@ -342,6 +420,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+      _groupSection(c, b),
       if (q.isEmpty && visibleAgents.length > 1)
         ReorderableListView.builder(
           key: const Key('home-agent-order'),

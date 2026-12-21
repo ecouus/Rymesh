@@ -1,0 +1,947 @@
+import 'dart:async';
+
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../api/client.dart';
+import '../../api/models.dart';
+import '../strings.dart';
+import '../theme.dart';
+import '../widgets/group_widgets.dart';
+import 'chat_screen.dart';
+
+/// One group: phase bar, member strip, timeline and composer.
+class GroupScreen extends StatefulWidget {
+  const GroupScreen({
+    super.key,
+    required this.api,
+    required this.group,
+    required this.node,
+    this.data,
+    this.retry = const Duration(seconds: 2),
+  });
+  final RymeshApi api;
+  final Group group;
+  final String node;
+
+  /// Console bootstrap of [node], used to open a member's own conversation.
+  final Bootstrap? data;
+  final Duration retry;
+
+  @override
+  State<GroupScreen> createState() => _GroupScreenState();
+}
+
+class _GroupScreenState extends State<GroupScreen> {
+  late Group group = widget.group;
+  final Map<int, GroupEvent> _events = {};
+  final _scroll = ScrollController();
+  final _composer = TextEditingController();
+  StreamSubscription<GroupEvent>? _sub;
+  bool _loading = true;
+  bool _sending = false;
+  Object? _failure;
+  int _lastSeq = 0;
+
+  String get id => group.id;
+
+  @override
+  void initState() {
+    super.initState();
+    _composer.addListener(() => setState(() {}));
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _scroll.dispose();
+    _composer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      var after = 0;
+      while (true) {
+        final page = await widget.api.groupEvents(
+          id,
+          after: after,
+          limit: 500,
+          node: widget.node,
+        );
+        _addAll(page.events);
+        if (!page.hasMore || page.events.isEmpty) break;
+        after = page.events.last.seq;
+      }
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _failure = null;
+      });
+      _jumpToEnd();
+      _listen();
+      unawaited(_refreshGroup());
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _failure = error;
+        });
+      }
+    }
+  }
+
+  void _listen() {
+    _sub?.cancel();
+    _sub = widget.api
+        .watchGroup(
+          id,
+          after: _lastSeq,
+          node: widget.node,
+          retry: widget.retry,
+          onGroup: (g) {
+            if (mounted) setState(() => group = g);
+          },
+        )
+        .listen((event) {
+          if (!mounted) return;
+          final nearEnd = _nearEnd();
+          setState(() => _addAll([event]));
+          if (nearEnd) _jumpToEnd();
+        });
+  }
+
+  void _addAll(Iterable<GroupEvent> events) {
+    for (final e in events) {
+      _events[e.seq] = e;
+      if (e.seq > _lastSeq) _lastSeq = e.seq;
+    }
+  }
+
+  bool _nearEnd() =>
+      !_scroll.hasClients ||
+      _scroll.position.maxScrollExtent - _scroll.position.pixels < 160;
+
+  void _jumpToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _refreshGroup() async {
+    try {
+      final fresh = await widget.api.group(id, node: widget.node);
+      if (mounted) setState(() => group = fresh);
+    } catch (_) {
+      // The stream will deliver the next snapshot.
+    }
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    try {
+      await action();
+      await _refreshGroup();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(fmt(context, 'grpActionFailed', error))),
+      );
+    }
+  }
+
+  Future<void> _send() async {
+    final text = _composer.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    try {
+      final event = await widget.api.sendGroupMessage(
+        id,
+        text,
+        node: widget.node,
+      );
+      _composer.clear();
+      if (event != null && mounted) {
+        setState(() => _addAll([event]));
+      }
+      _jumpToEnd();
+      unawaited(_refreshGroup());
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(fmt(context, 'grpActionFailed', error))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _mention(String name) {
+    final value = _composer.value;
+    final sel = value.selection;
+    final at = sel.isValid ? sel.start : value.text.length;
+    final end = sel.isValid ? sel.end : value.text.length;
+    final needSpace = at > 0 && !value.text.substring(0, at).endsWith(' ');
+    final insert = '${needSpace ? ' ' : ''}@$name ';
+    final text = value.text.replaceRange(at, end, insert);
+    _composer.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: at + insert.length),
+    );
+  }
+
+  Future<void> _openMember(GroupMember member) async {
+    if (member.sessionId.isEmpty) return;
+    try {
+      final detail = await widget.api.sessionDetail(
+        member.sessionId,
+        node: widget.node,
+      );
+      final data = widget.data ?? await widget.api.bootstrap(node: widget.node);
+      final route = await chatRoute(
+        api: widget.api,
+        node: widget.node,
+        session: detail.session,
+        data: data,
+      );
+      if (mounted) await Navigator.push(context, route);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(fmt(context, 'grpActionFailed', error))),
+        );
+      }
+    }
+  }
+
+  Future<void> _approve(GroupEvent plan) =>
+      _run(() => widget.api.approveGroupPlan(id, plan.seq, node: widget.node));
+
+  Future<void> _editAndApprove(GroupEvent plan) async {
+    final controller = TextEditingController(text: plan.body);
+    final text = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(S.of(c, 'grpEditPlan')),
+        content: TextField(
+          key: const Key('plan-edit-field'),
+          controller: controller,
+          maxLines: 12,
+          minLines: 5,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(S.of(c, 'cancel')),
+          ),
+          FilledButton(
+            key: const Key('plan-edit-submit'),
+            onPressed: () => Navigator.pop(c, controller.text),
+            child: Text(S.of(c, 'grpApproveEdited')),
+          ),
+        ],
+      ),
+    );
+    if (text == null || text.trim().isEmpty) return;
+    await _run(
+      () => widget.api.approveGroupPlan(
+        id,
+        plan.seq,
+        editedText: text,
+        node: widget.node,
+      ),
+    );
+  }
+
+  Future<void> _reject() async {
+    final controller = TextEditingController();
+    final note = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(S.of(c, 'grpReject')),
+        content: TextField(
+          key: const Key('plan-reject-field'),
+          controller: controller,
+          maxLines: 4,
+          minLines: 2,
+          decoration: InputDecoration(hintText: S.of(c, 'grpRejectNote')),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(S.of(c, 'cancel')),
+          ),
+          FilledButton(
+            key: const Key('plan-reject-submit'),
+            onPressed: () => Navigator.pop(c, controller.text),
+            child: Text(S.of(c, 'grpRejectConfirm')),
+          ),
+        ],
+      ),
+    );
+    if (note == null) return;
+    await _run(
+      () => widget.api.rejectGroupPlan(id, note.trim(), node: widget.node),
+    );
+  }
+
+  Future<void> _merge() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        content: Text(S.of(c, 'grpMergeConfirm')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(S.of(c, 'cancel')),
+          ),
+          FilledButton(
+            key: const Key('group-merge-confirm'),
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(S.of(c, 'grpMerge')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await _run(() => widget.api.groupAction(id, 'merge', node: widget.node));
+    }
+  }
+
+  Future<void> _delete() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        content: Text(S.of(c, 'grpDeleteConfirm')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(S.of(c, 'cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(S.of(c, 'grpDelete')),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.api.deleteGroup(id, node: widget.node);
+      if (mounted) Navigator.pop(context);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(fmt(context, 'grpActionFailed', error))),
+        );
+      }
+    }
+  }
+
+  List<GroupEvent> get _visible =>
+      (_events.values.where((e) => !e.hidden).toList()
+        ..sort((a, b) => a.seq.compareTo(b.seq)));
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final events = _visible;
+    final latestPlan = events.where((e) => e.kind == 'plan').lastOrNull;
+    final latestLimit = events
+        .where((e) => e.kind == 'system' && e.meta['code'] == 'limit')
+        .lastOrNull;
+    final paused = group.phase == 'paused';
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          group.title.isEmpty ? S.of(context, 'grpSection') : group.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          if (paused)
+            TextButton.icon(
+              key: const Key('group-resume'),
+              onPressed: () => _run(
+                () => widget.api.groupAction(id, 'resume', node: widget.node),
+              ),
+              icon: const Icon(Icons.play_arrow, size: 18),
+              label: Text(S.of(context, 'grpResume')),
+            )
+          else if (group.phase != 'done')
+            TextButton.icon(
+              key: const Key('group-stop'),
+              onPressed: () => _run(
+                () => widget.api.groupAction(id, 'stop', node: widget.node),
+              ),
+              icon: const Icon(Icons.stop_circle_outlined, size: 18),
+              label: Text(S.of(context, 'grpStop')),
+            ),
+          PopupMenuButton<String>(
+            key: const Key('group-menu'),
+            onSelected: (v) {
+              if (v == 'delete') _delete();
+            },
+            itemBuilder: (c) => [
+              PopupMenuItem(value: 'delete', child: Text(S.of(c, 'grpDelete'))),
+            ],
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          PhaseBar(phase: group.phase),
+          _MemberStrip(group: group, onOpen: _openMember),
+          Divider(height: 1, color: colors.outlineVariant),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _failure != null
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(S.of(context, 'grpLoadFailed')),
+                        TextButton(
+                          onPressed: () {
+                            setState(() {
+                              _loading = true;
+                              _failure = null;
+                            });
+                            _load();
+                          },
+                          child: Text(S.of(context, 'retry')),
+                        ),
+                      ],
+                    ),
+                  )
+                : events.isEmpty
+                ? Center(
+                    child: Text(
+                      S.of(context, 'grpTimelineEmpty'),
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                  )
+                : ListView.builder(
+                    key: const Key('group-timeline'),
+                    controller: _scroll,
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                    itemCount: events.length,
+                    itemBuilder: (c, i) => _eventTile(
+                      c,
+                      events[i],
+                      isLatestPlan: events[i].seq == latestPlan?.seq,
+                      isLatestLimit: events[i].seq == latestLimit?.seq,
+                    ),
+                  ),
+          ),
+          _actionBar(context),
+          _composerArea(context),
+        ],
+      ),
+    );
+  }
+
+  Widget _actionBar(BuildContext context) {
+    final buttons = <Widget>[
+      if (group.phase == 'discuss')
+        OutlinedButton.icon(
+          key: const Key('group-ask-plan'),
+          onPressed: () =>
+              _run(() => widget.api.groupAction(id, 'plan', node: widget.node)),
+          icon: const Icon(Icons.assignment_outlined, size: 18),
+          label: Text(S.of(context, 'grpAskPlan')),
+        ),
+      if (group.phase == 'done')
+        FilledButton.icon(
+          key: const Key('group-merge'),
+          onPressed: _merge,
+          icon: const Icon(Icons.call_merge, size: 18),
+          label: Text(S.of(context, 'grpMerge')),
+        ),
+    ];
+    if (buttons.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(children: buttons),
+    );
+  }
+
+  Widget _composerArea(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final canSend = _composer.text.trim().isNotEmpty && !_sending;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final m in group.members)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        key: Key('mention-${m.name}'),
+                        tooltip: fmt(context, 'grpMention', m.name),
+                        visualDensity: VisualDensity.compact,
+                        avatar: CircleAvatar(
+                          radius: 5,
+                          backgroundColor: memberColor(group, m.name),
+                        ),
+                        label: Text('@${m.name}'),
+                        onPressed: () => _mention(m.name),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('group-composer-field'),
+                    controller: _composer,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      hintText: S.of(context, 'grpComposerHint'),
+                      filled: true,
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(
+                          RymeshTheme.composerRadius,
+                        ),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  key: const Key('group-send-button'),
+                  tooltip: S.of(context, 'grpSend'),
+                  onPressed: canSend ? _send : null,
+                  style: IconButton.styleFrom(
+                    backgroundColor: canSend
+                        ? RymeshTheme.userSolid(context)
+                        : colors.surfaceContainerHighest,
+                  ),
+                  icon: const Icon(Icons.arrow_upward),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _eventTile(
+    BuildContext c,
+    GroupEvent e, {
+    required bool isLatestPlan,
+    required bool isLatestLimit,
+  }) {
+    switch (e.kind) {
+      case 'msg':
+        return _MessageTile(group: group, event: e, onOpen: _openMember);
+      case 'deliver':
+        return _Pill(
+          key: Key('deliver-${e.seq}'),
+          text:
+              '${e.sender} → ${e.target} · ${e.hop}/${group.settings.maxHops}',
+        );
+      case 'phase':
+        final from = e.meta['from']?.toString() ?? '';
+        final to = e.meta['to']?.toString() ?? '';
+        return _Pill(
+          key: Key('phase-${e.seq}'),
+          text: from.isEmpty
+              ? phaseLabel(c, to)
+              : '${phaseLabel(c, from)} → ${phaseLabel(c, to)}',
+          strong: true,
+        );
+      case 'plan':
+        final awaiting = group.phase == 'awaiting_approval' && isLatestPlan;
+        return _Card(
+          key: Key('plan-card-${e.seq}'),
+          icon: Icons.assignment_outlined,
+          title: e.meta['title']?.toString().isNotEmpty == true
+              ? '${S.of(c, 'grpPlanCard')} · ${e.meta['title']}'
+              : S.of(c, 'grpPlanCard'),
+          accent: Theme.of(c).colorScheme.primary,
+          badge: e.seq == group.approvedPlanSeq && e.seq > 0
+              ? S.of(c, 'grpApproved')
+              : null,
+          body: e.body,
+          actions: awaiting
+              ? [
+                  FilledButton(
+                    key: const Key('plan-approve'),
+                    onPressed: () => _approve(e),
+                    child: Text(S.of(c, 'grpApprove')),
+                  ),
+                  OutlinedButton(
+                    key: const Key('plan-edit'),
+                    onPressed: () => _editAndApprove(e),
+                    child: Text(S.of(c, 'grpEditApprove')),
+                  ),
+                  TextButton(
+                    key: const Key('plan-reject'),
+                    onPressed: _reject,
+                    child: Text(S.of(c, 'grpReject')),
+                  ),
+                ]
+              : const [],
+        );
+      case 'approve':
+        return _Pill(
+          key: Key('approve-${e.seq}'),
+          text: S.of(c, 'grpApproved'),
+          strong: true,
+        );
+      case 'assign':
+        final name = e.meta['name']?.toString() ?? '';
+        final path = e.meta['worktree_path']?.toString() ?? '';
+        final branch = e.meta['branch']?.toString() ?? '';
+        return _Card(
+          key: Key('assign-card-${e.seq}'),
+          icon: Icons.account_tree_outlined,
+          title: fmt(c, 'grpAssign', e.target.isEmpty ? name : e.target),
+          accent: memberColor(group, e.target),
+          body: e.body,
+          footnotes: [
+            if (path.isNotEmpty) fmt(c, 'grpWorktree', path),
+            if (branch.isNotEmpty) fmt(c, 'grpBranch', branch),
+          ],
+        );
+      case 'report':
+        final stat = e.meta['diff_stat']?.toString() ?? '';
+        return _Card(
+          key: Key('report-card-${e.seq}'),
+          icon: Icons.fact_check_outlined,
+          title: fmt(c, 'grpReport', e.sender),
+          accent: memberColor(group, e.sender),
+          body: e.body,
+          mono: stat,
+        );
+      case 'review':
+        final pass = e.meta['verdict'] == 'pass';
+        final to = e.meta['to']?.toString() ?? '';
+        final note = e.meta['note']?.toString() ?? '';
+        return _Card(
+          key: Key('review-card-${e.seq}'),
+          icon: pass ? Icons.check_circle_outline : Icons.replay,
+          title: pass
+              ? S.of(c, 'grpReviewPass')
+              : fmt(c, 'grpReviewRework', to),
+          accent: pass ? RymeshTheme.success : RymeshTheme.warning,
+          body: note.isNotEmpty ? note : e.body,
+        );
+      case 'system':
+        final limit = e.meta['code'] == 'limit';
+        final canContinue = limit && e.meta['can_continue'] == true;
+        return _Card(
+          key: Key('system-card-${e.seq}'),
+          icon: limit ? Icons.speed : Icons.info_outline,
+          title: limit ? S.of(c, 'grpLimit') : S.of(c, 'grpSystem'),
+          accent: e.meta['needs_you'] == true
+              ? RymeshTheme.warning
+              : Theme.of(c).colorScheme.onSurfaceVariant,
+          body: e.body,
+          actions: canContinue && isLatestLimit
+              ? [
+                  FilledButton(
+                    key: const Key('group-continue'),
+                    onPressed: () => _run(
+                      () => widget.api.groupAction(
+                        id,
+                        'continue',
+                        node: widget.node,
+                      ),
+                    ),
+                    child: Text(S.of(c, 'grpContinue')),
+                  ),
+                ]
+              : const [],
+        );
+      default:
+        // Unknown kinds from a newer console: show the text, never crash.
+        return e.body.isEmpty
+            ? const SizedBox.shrink()
+            : _Pill(key: Key('unknown-${e.seq}'), text: e.body);
+    }
+  }
+}
+
+class _MemberStrip extends StatelessWidget {
+  const _MemberStrip({required this.group, required this.onOpen});
+  final Group group;
+  final void Function(GroupMember) onOpen;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: 76,
+      child: ListView(
+        key: const Key('group-member-strip'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        children: [
+          for (final m in group.members)
+            InkWell(
+              key: Key('member-${m.name}'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => onOpen(m),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MemberAvatar(
+                      member: m,
+                      color: memberColor(group, m.name),
+                      size: 36,
+                    ),
+                    Text(
+                      m.isHost ? '${m.name} ★' : m.name,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({super.key, required this.text, this.strong = false});
+  final String text;
+  final bool strong;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(100),
+        ),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Card extends StatelessWidget {
+  const _Card({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.accent,
+    this.body = '',
+    this.badge,
+    this.mono = '',
+    this.footnotes = const [],
+    this.actions = const [],
+  });
+  final IconData icon;
+  final String title, body, mono;
+  final String? badge;
+  final Color accent;
+  final List<String> footnotes;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      decoration: BoxDecoration(
+        color: RymeshTheme.chatBubble(context),
+        borderRadius: BorderRadius.circular(RymeshTheme.cardRadius),
+        border: Border.all(color: accent.withValues(alpha: 0.55)),
+      ),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              if (badge != null)
+                Text(
+                  badge!,
+                  style: const TextStyle(
+                    color: RymeshTheme.success,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+          if (body.isNotEmpty) ...[const SizedBox(height: 6), _Markdown(body)],
+          if (mono.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              mono,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 12,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+          for (final note in footnotes)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                note,
+                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+              ),
+            ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, runSpacing: 4, children: actions),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Markdown extends StatelessWidget {
+  const _Markdown(this.data);
+  final String data;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return MarkdownBody(
+      key: ValueKey(Theme.of(context).brightness),
+      data: data,
+      styleSheet: MarkdownStyleSheet(
+        p: TextStyle(fontSize: 15, height: 1.5, color: scheme.onSurface),
+        pPadding: const EdgeInsets.only(bottom: 6),
+        blockSpacing: 6,
+      ),
+    );
+  }
+}
+
+class _MessageTile extends StatelessWidget {
+  const _MessageTile({
+    required this.group,
+    required this.event,
+    required this.onOpen,
+  });
+  final Group group;
+  final GroupEvent event;
+  final void Function(GroupMember) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    if (event.fromUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          key: Key('msg-${event.seq}'),
+          margin: const EdgeInsets.symmetric(vertical: 5),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: RymeshTheme.userSolid(context),
+            borderRadius: BorderRadius.circular(RymeshTheme.bubbleRadius),
+          ),
+          child: Text(
+            event.body,
+            style: const TextStyle(color: Colors.white, fontSize: 15.5),
+          ),
+        ),
+      );
+    }
+    final member = group.member(event.sender);
+    final color = memberColor(group, event.sender);
+    return Padding(
+      key: Key('msg-${event.seq}'),
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (member != null)
+            GestureDetector(
+              onTap: () => onOpen(member),
+              child: MemberAvatar(
+                member: member,
+                color: color,
+                size: 32,
+                showState: false,
+              ),
+            )
+          else
+            const SizedBox(width: 38),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  event.fromSystem ? S.of(context, 'grpSystem') : event.sender,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: color,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                DefaultTextStyle.merge(
+                  style: TextStyle(color: colors.onSurface),
+                  child: _Markdown(event.body),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

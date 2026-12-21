@@ -948,6 +948,7 @@ func (s *Scheduler) finish(c *gctx, ev *store.GroupEvent, text string) {
 	if summary := strings.TrimSpace(stripBlocks(text)); summary != "" {
 		s.post(c, "msg", ev.Target, "", ev.Root, ev.Hop, ev.Depth, ev.TaskID, summary, nil)
 	}
+	c.st.Merged = false
 	s.setPhase(c, PhaseDone)
 	body := "全部任务审查通过，群已完成。"
 	if len(branches) > 0 {
@@ -999,6 +1000,15 @@ func (s *Scheduler) cleanupMerged(c *gctx) {
 		}
 		cleaned = append(cleaned, t.Name)
 		t.Path, t.Branch = "", ""
+	}
+	left := false
+	for _, t := range c.st.Tasks {
+		if t.Branch != "" {
+			left = true
+		}
+	}
+	if len(cleaned) > 0 && !left {
+		c.st.Merged = true
 	}
 	if len(cleaned) > 0 {
 		s.system(c, "cleanup", fmt.Sprintf("已清理已合并的独立副本：%s", strings.Join(cleaned, "、")), false, "", nil)

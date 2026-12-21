@@ -295,6 +295,7 @@ class Group {
     this.approvedPlanSeq = 0,
     this.lastSeq = 0,
     this.needsYou = false,
+    this.merged = false,
     this.unread = 0,
     this.createdAt = '',
     this.updatedAt = '',
@@ -303,7 +304,7 @@ class Group {
   final GroupSettings settings;
   final List<GroupMember> members;
   final int approvedPlanSeq, lastSeq, unread;
-  final bool needsYou;
+  final bool needsYou, merged;
   GroupMember? member(String name) =>
       members.where((m) => m.name == name).firstOrNull;
   factory Group.fromJson(Json j) => Group(
@@ -322,6 +323,7 @@ class Group {
     approvedPlanSeq: _int(j['approved_plan_seq'], 0),
     lastSeq: _int(j['last_seq'], 0),
     needsYou: j['needs_you'] == true,
+    merged: j['merged'] == true,
     unread: _int(j['unread'], 0),
     createdAt: j['created_at']?.toString() ?? '',
     updatedAt: j['updated_at']?.toString() ?? '',
@@ -346,6 +348,21 @@ class GroupEvent {
   final int seq, root, hop, depth;
   final String groupId, kind, sender, target, taskId, body, ts;
   final Json meta;
+
+  GroupEvent withBody(String b) => GroupEvent(
+    seq: seq,
+    groupId: groupId,
+    kind: kind,
+    root: root,
+    sender: sender,
+    target: target,
+    hop: hop,
+    depth: depth,
+    taskId: taskId,
+    body: b,
+    meta: meta,
+    ts: ts,
+  );
 
   bool get fromUser => sender == 'user';
   bool get fromSystem => sender == 'system';

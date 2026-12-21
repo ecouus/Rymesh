@@ -12,6 +12,8 @@ import 'package:rymesh_app/ui/theme.dart';
 
 Json groupJson({
   String phase = 'discuss',
+  bool merged = false,
+  String claudeState = 'running',
   bool needsYou = false,
   int unread = 0,
 }) => {
@@ -28,7 +30,7 @@ Json groupJson({
       'session_id': 's-claude',
       'role': 'host',
       'settings': {'model': 'opus', 'effort': 'high'},
-      'state': 'running',
+      'state': claudeState,
     },
     {
       'name': 'codex',
@@ -42,6 +44,7 @@ Json groupJson({
   'approved_plan_seq': 0,
   'last_seq': 9,
   'needs_you': needsYou,
+  'merged': merged,
   'unread': unread,
   'created_at': '2026-12-21T00:00:00Z',
   'updated_at': '2026-12-21T00:00:00Z',
@@ -71,8 +74,16 @@ Json ev(
 };
 
 class Fake {
-  Fake(this.events, {String phase = 'discuss'})
-    : group = groupJson(phase: phase);
+  Fake(
+    this.events, {
+    String phase = 'discuss',
+    bool merged = false,
+    String claudeState = 'running',
+  }) : group = groupJson(
+         phase: phase,
+         merged: merged,
+         claudeState: claudeState,
+       );
   final List<Json> events;
   Json group;
   final posts = <String, Json>{};
@@ -393,6 +404,85 @@ void main() {
     await tester.tap(find.byKey(const Key('group-merge-confirm')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(done.posts.containsKey('/api/groups/g1/merge'), isTrue);
+    await dispose(tester);
+  });
+
+  testWidgets('rymesh blocks are hidden from message bubbles', (tester) async {
+    const assign = '```rymesh-assign\nname: a\n```';
+    final fake = Fake([
+      ev(1, 'msg', sender: 'claude', body: 'Dispatching now.\n\n$assign'),
+      ev(2, 'msg', sender: 'claude', body: assign),
+      ev(3, 'msg', sender: 'claude', body: 'Try:\n```sh\nls -la\n```'),
+    ]);
+    await pumpGroup(tester, fake);
+    expect(find.text('Dispatching now.'), findsOneWidget);
+    expect(find.textContaining('rymesh-assign'), findsNothing);
+    expect(find.textContaining('name: a'), findsNothing);
+    expect(find.byKey(const Key('msg-2')), findsNothing);
+    expect(find.textContaining('ls -la'), findsOneWidget);
+    await dispose(tester);
+  });
+
+  test('stripRymeshBlocks keeps prose and other fences', () {
+    expect(stripRymeshBlocks('a\n```rymesh-plan\nx\n```\nb'), 'a\nb');
+    expect(stripRymeshBlocks('```rymesh-review\nx\n```'), '');
+    expect(stripRymeshBlocks('```sh\nx\n```'), '```sh\nx\n```');
+  });
+
+  testWidgets('merge button hides once merged', (tester) async {
+    final fake = Fake(
+      [ev(1, 'msg', sender: 'user', body: 'x')],
+      phase: 'done',
+      merged: true,
+    );
+    await pumpGroup(tester, fake);
+    expect(find.byKey(const Key('group-merge')), findsNothing);
+    await dispose(tester);
+  });
+
+  testWidgets('deliver pill shows hop only for chat', (tester) async {
+    final fake = Fake([
+      ev(
+        1,
+        'deliver',
+        sender: 'system',
+        target: 'codex',
+        hop: 3,
+        meta: {'purpose': 'plan'},
+      ),
+      ev(
+        2,
+        'deliver',
+        sender: 'claude',
+        target: 'codex',
+        hop: 1,
+        meta: {'purpose': 'chat'},
+      ),
+    ]);
+    await pumpGroup(tester, fake);
+    expect(find.text('system → codex · plan'), findsOneWidget);
+    expect(find.text('claude → codex · 1/3'), findsOneWidget);
+    await dispose(tester);
+  });
+
+  testWidgets('stop hides while awaiting approval and nothing runs', (
+    tester,
+  ) async {
+    final idle = Fake(
+      [ev(1, 'msg', sender: 'user', body: 'x')],
+      phase: 'awaiting_approval',
+      claudeState: 'idle',
+    );
+    await pumpGroup(tester, idle);
+    expect(find.byKey(const Key('group-stop')), findsNothing);
+    await dispose(tester);
+    final busy = Fake(
+      [ev(1, 'msg', sender: 'user', body: 'x')],
+      phase: 'awaiting_approval',
+      claudeState: 'approval',
+    );
+    await pumpGroup(tester, busy);
+    expect(find.byKey(const Key('group-stop')), findsOneWidget);
     await dispose(tester);
   });
 

@@ -163,6 +163,9 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "ui")); err != nil {
 		t.Fatalf("unmerged worktree must stay: %v", err)
 	}
+	if v, _ := w.s.View(g.ID); v.Merged {
+		t.Fatal("merged must stay false while a branch is unmerged")
+	}
 	// Deleting the group removes the rest.
 	if err := w.s.Delete(g.ID); err != nil {
 		t.Fatal(err)

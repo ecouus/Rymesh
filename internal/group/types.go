@@ -170,6 +170,7 @@ type State struct {
 	Failed       []failedDelivery     `json:"failed,omitempty"`
 	NoGitNotice  bool                 `json:"no_git_notice,omitempty"`
 	WorktreeSeen bool                 `json:"worktree_seen,omitempty"`
+	Merged       bool                 `json:"merged,omitempty"` // cleanup after merge removed every worktree
 }
 
 func parseState(raw string) *State {
@@ -234,6 +235,7 @@ type GroupView struct {
 	ApprovedPlanSeq int64        `json:"approved_plan_seq"`
 	LastSeq         int64        `json:"last_seq"`
 	NeedsYou        bool         `json:"needs_you"`
+	Merged          bool         `json:"merged"`
 	Unread          int          `json:"unread"`
 	CreatedAt       string       `json:"created_at"`
 	UpdatedAt       string       `json:"updated_at"`

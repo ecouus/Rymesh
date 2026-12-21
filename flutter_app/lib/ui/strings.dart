@@ -248,6 +248,11 @@ class S {
     'grpLimit': "Limit reached",
     'grpContinue': "Continue",
     'grpAskPlan': "Ask lead for a plan",
+    'grpPurposePlan': "plan",
+    'grpPurposeDispatch': "assign",
+    'grpPurposeReview': "review",
+    'grpPurposeMerge': "merge",
+    'grpPurposeRework': "rework",
     'grpStop': "Stop",
     'grpResume': "Resume",
     'grpMerge': "Merge",
@@ -580,10 +585,13 @@ class S {
     '该事件没有被截断': 'This event was not truncated',
     '原始输出已不可用（原生记录已被删除或无法定位）': 'The original output is no longer available (the native record was deleted or cannot be located)',
     '原始记录路径不在允许范围内': 'The original record path is outside the allowed range',
-    'Mac 上的 Rymesh 是 %s，可升级到 %s': 'Rymesh on the Mac is %s; it can be upgraded to %s',
-    'Mac 已升级，但通过 SSH 隧道访问失败': 'The Mac was upgraded, but it cannot be reached through the SSH tunnel',
+    'Mac 上的 Rymesh 是 %s，可升级到 %s':
+        'Rymesh on the Mac is %s; it can be upgraded to %s',
+    'Mac 已升级，但通过 SSH 隧道访问失败':
+        'The Mac was upgraded, but it cannot be reached through the SSH tunnel',
     '下载失败：%s': 'Download failed: %s',
-    '从 GitHub 下载 %s 版节点程序（%s/%s）': 'Downloading node program %s from GitHub (%s/%s)',
+    '从 GitHub 下载 %s 版节点程序（%s/%s）':
+        'Downloading node program %s from GitHub (%s/%s)',
     '使用下载线路：%s': 'Using download route: %s',
     '使用线路：%s': 'Using route: %s',
     '升级失败：%s': 'Upgrade failed: %s',
@@ -591,9 +599,12 @@ class S {
     '安装新程序': 'Installing the new program',
     '已升级到 %s': 'Upgraded to %s',
     '已经是最新版本（%s）': 'Already up to date (%s)',
-    '新版本启动失败（%s），已恢复旧版本': 'The new version failed to start (%s); the old version was restored',
-    '新版本没有正常启动，正在恢复旧版本': 'The new version did not start properly; restoring the old version',
-    '新程序无法运行或版本不符（%s %v）': 'The new program cannot run or has the wrong version (%s %v)',
+    '新版本启动失败（%s），已恢复旧版本':
+        'The new version failed to start (%s); the old version was restored',
+    '新版本没有正常启动，正在恢复旧版本':
+        'The new version did not start properly; restoring the old version',
+    '新程序无法运行或版本不符（%s %v）':
+        'The new program cannot run or has the wrong version (%s %v)',
     '无法保留旧程序：%v': 'Cannot keep the old program: %v',
     '无法写入 %s：%v': 'Cannot write to %s: %v',
     '无法写入 %s：%v（可能需要 root）': 'Cannot write to %s: %v (root may be needed)',
@@ -605,7 +616,8 @@ class S {
     '服务管理器不可用：%s': 'Service manager unavailable: %s',
     '校验通过': 'Checksum verified',
     '检测到已安装的节点，沿用它的令牌': 'Found an installed node; keeping its token',
-    '检测到服务器上的系统级安装（%s），沿用它的配置': 'Found a system-wide install on the server (%s); keeping its config',
+    '检测到服务器上的系统级安装（%s），沿用它的配置':
+        'Found a system-wide install on the server (%s); keeping its config',
     '正在测速，挑选最快的下载线路…': 'Testing speeds to pick the fastest download route...',
     '没有在 45 秒内响应': 'did not answer within 45 seconds',
     '测速，挑选最快的下载线路': 'Testing speeds to pick the fastest download route',
@@ -619,10 +631,13 @@ class S {
     '解压失败：%v': 'Unpacking failed: %v',
     '让节点自己从 GitHub 下载新版并升级': 'Letting the node download the new version from GitHub and upgrade itself',
     '这个版本没有 %s 平台的程序': 'This version has no program for %s',
-    '这台 Mac 的 Rymesh 由应用包管理，请更新应用本身': 'This Mac\'s Rymesh is managed by an app bundle; update the app itself',
+    '这台 Mac 的 Rymesh 由应用包管理，请更新应用本身':
+        'This Mac\'s Rymesh is managed by an app bundle; update the app itself',
     '这台 Mac 的 Rymesh 由应用包管理，请更新应用本身；已只做接入': 'This Mac\'s Rymesh is managed by an app bundle; update the app itself. Only paired it',
-    '这台机器上没有 Rymesh 控制台或节点（找不到配置）': 'No Rymesh console or node on this machine (no config found)',
-    '重启节点服务（运行中的任务不受影响）': 'Restarting the node service (running tasks are not affected)',
+    '这台机器上没有 Rymesh 控制台或节点（找不到配置）':
+        'No Rymesh console or node on this machine (no config found)',
+    '重启节点服务（运行中的任务不受影响）':
+        'Restarting the node service (running tasks are not affected)',
     '下载完成：%s MB（线路 %s）': 'Downloaded %s MB (route %s)',
   };
 
@@ -931,6 +946,11 @@ class S {
     'grpLimit': "达到上限",
     'grpContinue': "继续",
     'grpAskPlan': "让主 Agent 出方案",
+    'grpPurposePlan': "出方案",
+    'grpPurposeDispatch': "派活",
+    'grpPurposeReview': "审查",
+    'grpPurposeMerge': "合并",
+    'grpPurposeRework': "返工",
     'grpStop': "停止",
     'grpResume': "恢复",
     'grpMerge': "合并",

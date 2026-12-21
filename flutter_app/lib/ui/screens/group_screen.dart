@@ -345,6 +345,16 @@ class _GroupScreenState extends State<GroupScreen> {
       (_events.values.where((e) => !e.hidden).toList()
         ..sort((a, b) => a.seq.compareTo(b.seq)));
 
+  /// Stop only makes sense while something runs or the pipeline is moving.
+  bool get _showStop {
+    if (group.phase == 'done') return false;
+    if (group.phase == 'execute' || group.phase == 'review') return true;
+    return group.members.any(
+      (m) =>
+          m.state == 'queued' || m.state == 'running' || m.state == 'approval',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -371,7 +381,7 @@ class _GroupScreenState extends State<GroupScreen> {
               icon: const Icon(Icons.play_arrow, size: 18),
               label: Text(S.of(context, 'grpResume')),
             )
-          else if (group.phase != 'done')
+          else if (_showStop)
             TextButton.icon(
               key: const Key('group-stop'),
               onPressed: () => _run(
@@ -455,7 +465,7 @@ class _GroupScreenState extends State<GroupScreen> {
           icon: const Icon(Icons.assignment_outlined, size: 18),
           label: Text(S.of(context, 'grpAskPlan')),
         ),
-      if (group.phase == 'done')
+      if (group.phase == 'done' && !group.merged)
         FilledButton.icon(
           key: const Key('group-merge'),
           onPressed: _merge,
@@ -547,6 +557,24 @@ class _GroupScreenState extends State<GroupScreen> {
     );
   }
 
+  String _deliverText(BuildContext c, GroupEvent e) {
+    final purpose = e.meta['purpose']?.toString() ?? '';
+    final base = '${e.sender} → ${e.target}';
+    if (purpose.isEmpty || purpose == 'chat') {
+      return '$base · ${e.hop}/${group.settings.maxHops}';
+    }
+    const known = {
+      'plan': 'grpPurposePlan',
+      'dispatch': 'grpPurposeDispatch',
+      'assign': 'grpPurposeDispatch',
+      'review': 'grpPurposeReview',
+      'merge': 'grpPurposeMerge',
+      'rework': 'grpPurposeRework',
+    };
+    final key = known[purpose];
+    return key == null ? base : '$base · ${S.of(c, key)}';
+  }
+
   Widget _eventTile(
     BuildContext c,
     GroupEvent e, {
@@ -555,13 +583,17 @@ class _GroupScreenState extends State<GroupScreen> {
   }) {
     switch (e.kind) {
       case 'msg':
-        return _MessageTile(group: group, event: e, onOpen: _openMember);
-      case 'deliver':
-        return _Pill(
-          key: Key('deliver-${e.seq}'),
-          text:
-              '${e.sender} → ${e.target} · ${e.hop}/${group.settings.maxHops}',
+        final shown = stripRymeshBlocks(e.body);
+        if (shown.trim().isEmpty && e.body.trim().isNotEmpty) {
+          return const SizedBox.shrink();
+        }
+        return _MessageTile(
+          group: group,
+          event: shown == e.body ? e : e.withBody(shown),
+          onOpen: _openMember,
         );
+      case 'deliver':
+        return _Pill(key: Key('deliver-${e.seq}'), text: _deliverText(c, e));
       case 'phase':
         final from = e.meta['from']?.toString() ?? '';
         final to = e.meta['to']?.toString() ?? '';
@@ -860,10 +892,7 @@ class _Markdown extends StatelessWidget {
         p: TextStyle(fontSize: 15, height: 1.5, color: scheme.onSurface),
         pPadding: const EdgeInsets.only(bottom: 6),
         blockSpacing: 6,
-        strong: TextStyle(
-          fontWeight: FontWeight.w700,
-          color: scheme.onSurface,
-        ),
+        strong: TextStyle(fontWeight: FontWeight.w700, color: scheme.onSurface),
         code: TextStyle(
           fontFamily: 'monospace',
           fontSize: 14,
@@ -965,4 +994,25 @@ class _MessageTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Drops ```rymesh-* fenced blocks (shown as cards instead); other code
+/// blocks and the surrounding prose stay.
+String stripRymeshBlocks(String text) {
+  if (!text.contains('```rymesh-')) return text;
+  final out = <String>[];
+  var inBlock = false;
+  for (final ln in text.split('\n')) {
+    final t = ln.trim();
+    if (!inBlock && t.startsWith('```rymesh-')) {
+      inBlock = true;
+      continue;
+    }
+    if (inBlock) {
+      if (t == '```') inBlock = false;
+      continue;
+    }
+    out.add(ln);
+  }
+  return out.join('\n').trim();
 }

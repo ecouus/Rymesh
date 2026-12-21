@@ -323,7 +323,7 @@ func (s *Scheduler) view(c *gctx) *GroupView {
 	}
 	v := &GroupView{ID: c.g.ID, Title: c.g.Title, Cwd: c.g.Cwd, Phase: c.g.Phase, Host: c.g.Host,
 		Settings: c.set, ApprovedPlanSeq: c.g.ApprovedPlanSeq, LastSeq: s.d.Store.GroupLastSeq(c.g.ID),
-		NeedsYou: c.g.NeedsYou, Unread: s.d.Store.GroupUnread(c.g), CreatedAt: c.g.CreatedAt, UpdatedAt: c.g.UpdatedAt,
+		NeedsYou: c.g.NeedsYou, Merged: c.st.Merged, Unread: s.d.Store.GroupUnread(c.g), CreatedAt: c.g.CreatedAt, UpdatedAt: c.g.UpdatedAt,
 		Members: []MemberView{}}
 	for _, m := range c.mem {
 		state := "idle"

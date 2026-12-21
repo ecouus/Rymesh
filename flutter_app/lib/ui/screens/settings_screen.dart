@@ -1936,6 +1936,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ..._keysSectionWidgets(),
       ],
       'migration' => [
+        _head(t('exportDevices')),
         SettingsCard(
           margin: EdgeInsets.zero,
           children: [

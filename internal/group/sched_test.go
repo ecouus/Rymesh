@@ -386,3 +386,26 @@ func TestMemberManagement(t *testing.T) {
 		t.Fatalf("member sessions left behind: %d", len(ss))
 	}
 }
+
+func TestHostPlanBlockInDiscussGoesToApproval(t *testing.T) {
+	w := newWorld(t)
+	g := w.newGroup(twoMembers()...)
+	w.script = func(w *world, m, p string, _ *store.Task) string {
+		return planReply + "\n请 @user 确认，批准后开工。"
+	}
+	_, _, _ = w.s.Send(g.ID, "设计下登录", "")
+	w.run(g.ID)
+	v, _ := w.s.View(g.ID)
+	if v.Phase != PhaseAwaitingApproval || !v.NeedsYou {
+		t.Fatalf("view = %+v", v)
+	}
+	if len(kinds(w.events(g.ID), "plan")) != 1 || len(w.log) != 1 {
+		t.Fatalf("one plan, no extra request: %v", w.log)
+	}
+}
+
+func TestRulesTellNotToAskUserApproval(t *testing.T) {
+	if !strings.Contains(pr("rules"), "不要 @user") || !strings.Contains(pr("rules"), "rymesh-plan") {
+		t.Fatal("rules lack the approval guidance")
+	}
+}

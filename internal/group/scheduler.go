@@ -482,6 +482,13 @@ func (s *Scheduler) pause(c *gctx) {
 // chatReply handles an ordinary discussion turn.
 func (s *Scheduler) chatReply(c *gctx, ev *store.GroupEvent, text string) {
 	rs := c.st.root(ev.Root)
+	// The host may hand in the plan on its own while discussing: a valid plan
+	// block counts even without a separate plan request (design 5).
+	if c.g.Phase == PhaseDiscuss && ev.Target == c.g.Host && !IsQuiet(text) &&
+		len(ParseBlocks(text, c.names()).Plans) > 0 {
+		s.planReply(c, ev, text)
+		return
+	}
 	if IsQuiet(text) {
 		s.post(c, "msg", ev.Target, "", ev.Root, ev.Hop, ev.Depth, ev.TaskID, text, map[string]any{"quiet": true})
 	} else {

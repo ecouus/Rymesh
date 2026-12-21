@@ -69,7 +69,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 			return "完成 " + name
 		case m == "codex":
 			return "我建议用 JWT。@claude 你看呢"
-		case m == "claude" && strings.Contains(p, "合并"):
+		case m == "claude" && strings.Contains(p, "用户要求合并"):
 			for _, br := range []string{"rymesh/" + g.ID + "/r1-api"} {
 				gitOut(t, w.cwd, "merge", "--no-edit", br)
 			}
@@ -80,7 +80,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 	if _, _, err := w.s.Send(g.ID, "@codex 设计登录", ""); err != nil {
 		t.Fatal(err)
 	}
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	if v, _ := w.s.View(g.ID); v.Phase != PhaseAwaitingApproval {
 		t.Fatalf("phase = %s", v.Phase)
 	}
@@ -141,7 +141,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 	for _, e := range kinds(evs, "phase") {
 		phases = append(phases, mstr(metaMap(e.Meta), "to"))
 	}
-	if got := strings.Join(phases, ","); got != "discuss,awaiting_approval,execute,review,execute,review,idle" {
+	if got := strings.Join(phases, ","); got != "discuss,idle,discuss,awaiting_approval,execute,review,execute,review,idle" {
 		t.Fatalf("phases = %s", got)
 	}
 
@@ -192,7 +192,7 @@ func approveAndDispatch(t *testing.T, w *world, g *GroupView) {
 	if _, _, err := w.s.Send(g.ID, "go", ""); err != nil {
 		t.Fatal(err)
 	}
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	plan := w.st.GroupLatestPlan(g.ID)
 	if plan == nil {
 		t.Fatal("no plan")
@@ -202,7 +202,7 @@ func approveAndDispatch(t *testing.T, w *world, g *GroupView) {
 	}
 }
 
-func TestSingleExecutorMaySkipWorktree(t *testing.T) {
+func TestSingleExecutorUsesWorktree(t *testing.T) {
 	w := newWorld(t)
 	w.initGit()
 	g := w.newGroup(twoMembers()...)
@@ -215,8 +215,8 @@ func TestSingleExecutorMaySkipWorktree(t *testing.T) {
 		case isReview(p):
 			return "```rymesh-review\nverdict: pass\n```"
 		case isExec(p):
-			if task.Cwd != w.cwd {
-				t.Errorf("single 'same' task must run in the group dir, got %s", task.Cwd)
+			if task.Cwd == w.cwd {
+				t.Errorf("single task must run in a worktree, got %s", task.Cwd)
 			}
 			return "ok"
 		}
@@ -227,8 +227,8 @@ func TestSingleExecutorMaySkipWorktree(t *testing.T) {
 	if v, _ := w.s.View(g.ID); v.Phase != PhaseIdle {
 		t.Fatalf("phase = %s", v.Phase)
 	}
-	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh")); !os.IsNotExist(err) {
-		t.Fatal("no worktree was needed")
+	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh")); err != nil {
+		t.Fatal("missing worktree")
 	}
 }
 
@@ -358,5 +358,86 @@ func TestReworkLimitPauses(t *testing.T) {
 	v, _ := w.s.View(g.ID)
 	if v.Phase != PhasePaused || !v.NeedsYou || hasSys(w.events(g.ID), "rework_limit") == nil {
 		t.Fatalf("view = %+v", v)
+	}
+}
+
+// A greeting stops at the reply. A requested change can run and be
+// cross-reviewed without an approval, while the project branch stays put.
+func TestChatDelegatesAndReviewsBeforeUserMerge(t *testing.T) {
+	w := newWorld(t)
+	w.initGit()
+	g := w.newGroup(twoMembers()...)
+	var peerReviews, finalReviews, merges int
+	w.script = func(w *world, member, prompt string, task *store.Task) string {
+		switch {
+		case strings.Contains(prompt, "用户要求合并"):
+			merges++
+			for _, branch := range branchLine.FindAllStringSubmatch(prompt, -1) {
+				gitOut(t, w.cwd, "merge", "--no-edit", branch[1])
+			}
+			return "已合并"
+		case strings.Contains(prompt, "主 Agent 请你交叉审查"):
+			peerReviews++
+			if member != "codex" || task.Profile != "read-only" || !strings.Contains(prompt, "change") {
+				t.Errorf("peer review target = %s, profile = %s", member, task.Profile)
+			}
+			return "检查了改动，测试覆盖正常"
+		case strings.Contains(prompt, "如需其他成员交叉审查"):
+			return "@codex 请帮我看一下改动"
+		case isReview(prompt):
+			finalReviews++
+			if !strings.Contains(prompt, "测试覆盖正常") {
+				t.Error("host did not receive the peer review")
+			}
+			return "改动已完成并通过交叉审查。\n```rymesh-review\nverdict: pass\n```"
+		case isExec(prompt):
+			if task.Cwd == w.cwd {
+				t.Fatal("executor must not write in the original directory")
+			}
+			if err := os.WriteFile(filepath.Join(task.Cwd, "change.txt"), []byte("ready\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitOut(t, task.Cwd, "add", "change.txt")
+			gitOut(t, task.Cwd, "commit", "-qm", "prepare change")
+			return "已完成变更"
+		case strings.Contains(prompt, "你好"):
+			return "你好！"
+		default:
+			return "我来处理。\n```rymesh-assign\n- to: claude\n  name: change\n  task: 写 change.txt\n```"
+		}
+	}
+	if _, _, err := w.s.Send(g.ID, "你好", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	w.run(g.ID)
+	if v, _ := w.s.View(g.ID); v.Phase != PhaseIdle || v.NeedsYou || len(w.log) != 1 {
+		t.Fatalf("greeting did not settle: %+v", v)
+	}
+	if _, _, err := w.s.Send(g.ID, "请修改项目，写 change.txt 并交叉审查", "work"); err != nil {
+		t.Fatal(err)
+	}
+	w.run(g.ID)
+	v, _ := w.s.View(g.ID)
+	if v.Phase != PhaseIdle || len(v.PendingBranches) != 1 || peerReviews != 1 || finalReviews != 1 || merges != 0 {
+		t.Fatalf("before merge: %+v, peer %d, final %d, merges %d", v, peerReviews, finalReviews, merges)
+	}
+	if w.st.GroupLatestPlan(g.ID) != nil {
+		t.Fatal("chat workflow must not produce a plan approval")
+	}
+	if _, err := os.Stat(filepath.Join(w.cwd, "change.txt")); !os.IsNotExist(err) {
+		t.Fatalf("work appeared in the original directory before approval: %v", err)
+	}
+	if _, err := w.s.MergeBranches(g.ID, []string{"another-branch"}); err == nil {
+		t.Fatal("stale confirmation must be denied")
+	}
+	if _, err := w.s.MergeBranches(g.ID, v.PendingBranches); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.s.MergeBranches(g.ID, v.PendingBranches); err == nil {
+		t.Fatal("a second merge must not start while one is pending")
+	}
+	w.run(g.ID)
+	if merges != 1 || string(mustRead(t, filepath.Join(w.cwd, "change.txt"))) != "ready\n" {
+		t.Fatal("approved change was not merged")
 	}
 }

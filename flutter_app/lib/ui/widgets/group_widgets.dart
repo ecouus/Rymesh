@@ -28,7 +28,7 @@ Color memberColor(Group group, String name) {
 
 String phaseLabel(BuildContext c, String phase) => switch (phase) {
   'discuss' => S.of(c, 'grpPhaseDiscuss'),
-  'awaiting_approval' => S.of(c, 'grpPhaseAwaiting'),
+  'awaiting_approval' => S.of(c, 'grpPhaseIdle'),
   'execute' => S.of(c, 'grpPhaseExecute'),
   'review' => S.of(c, 'grpPhaseReview'),
   'idle' || 'done' => S.of(c, 'grpPhaseIdle'),
@@ -123,7 +123,6 @@ GroupStatus groupStatus(BuildContext c, Group g) {
       : S.of(c, key);
   var text = switch (g.phase) {
     'discuss' => round('grpStatusDiscuss'),
-    'awaiting_approval' => S.of(c, 'grpStatusAwaiting'),
     'execute' =>
       g.progress.total > 0
           ? '${S.of(c, 'grpStatusExecute')} ${g.progress.done}/${g.progress.total}'
@@ -133,11 +132,13 @@ GroupStatus groupStatus(BuildContext c, Group g) {
     _ => S.of(c, 'grpStatusIdle'),
   };
   var color = switch (g.phase) {
-    'awaiting_approval' || 'paused' => orange,
+    'paused' => orange,
     'discuss' || 'execute' || 'review' => green,
     _ => grey,
   };
-  if (g.needsYou && g.phase != 'idle') color = orange;
+  if (g.needsYou && g.phase != 'idle' && g.phase != 'awaiting_approval') {
+    color = orange;
+  }
   if (g.pendingBranches.isNotEmpty) {
     text += fmt(c, 'grpStatusPending', g.pendingBranches.length);
   }

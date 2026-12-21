@@ -198,6 +198,10 @@ func TestGroupAPIFlow(t *testing.T) {
 	if code, _ = h.do("POST", "/api/groups/"+id+"/messages", `{"text":"  ","request_id":"rq2"}`); code != 400 {
 		t.Fatalf("blank message: %d", code)
 	}
+	h.waitPhase(id, "idle")
+	if code, _ := h.do("POST", "/api/groups/"+id+"/plan", "{}"); code != 200 {
+		t.Fatalf("explicit plan: %d", code)
+	}
 	g = h.waitPhase(id, "awaiting_approval")
 	if g["needs_you"] != true {
 		t.Fatalf("awaiting group = %v", g)

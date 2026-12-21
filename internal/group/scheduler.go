@@ -118,14 +118,21 @@ func (c *gctx) allTasks() []*ExecTask {
 // earlier rounds, and the current round's once the group is idle.
 func (c *gctx) pendingTasks() []*ExecTask {
 	var out []*ExecTask
+	mergeable := func(t *ExecTask) bool {
+		if t.Branch == "" || t.Status != tsPassed {
+			return false
+		}
+		head, err := git(c.g.Cwd, "rev-parse", "--verify", "refs/heads/"+t.Branch)
+		return err == nil && head != t.Base
+	}
 	for _, t := range c.st.Old {
-		if t.Branch != "" {
+		if mergeable(t) {
 			out = append(out, t)
 		}
 	}
 	if c.g.Phase == PhaseIdle {
 		for _, t := range c.st.Tasks {
-			if t.Branch != "" {
+			if mergeable(t) {
 				out = append(out, t)
 			}
 		}
@@ -378,7 +385,11 @@ func (s *Scheduler) instruction(c *gctx, ev *store.GroupEvent, purpose string, f
 	case "dispatch":
 		instr = pr("ask.dispatch", clip(c.st.PlanText, 8000), pr("fmt.assign"))
 	case "review":
+		instr = pr("ask.review.peers") + "\n" + pr("ask.review", pr("fmt.review"))
+	case "review-final":
 		instr = pr("ask.review", pr("fmt.review"))
+	case "peer-review":
+		instr = pr("ask.peer.review", body)
 	case "merge":
 		instr = body
 	default: // chat
@@ -389,6 +400,9 @@ func (s *Scheduler) instruction(c *gctx, ev *store.GroupEvent, purpose string, f
 		}
 		if body != "" {
 			instr += "\n" + body
+		}
+		if ev.Target == c.g.Host && c.g.Phase == PhaseDiscuss {
+			instr += "\n" + pr("ask.chat.host", pr("fmt.assign"))
 		}
 	}
 	return
@@ -456,6 +470,9 @@ func (s *Scheduler) endLocked(ev *store.GroupEvent, taskID string) {
 	}
 	meta := metaMap(ev.Meta)
 	purpose := mstr(meta, "purpose")
+	if purpose == "peer-review" {
+		defer s.finishPeerReview(c, ev.Root)
+	}
 	switch t.Status {
 	case store.StatusCompleted:
 		text := strings.TrimSpace(s.d.Store.LastAssistantText(taskID))
@@ -504,8 +521,10 @@ func (s *Scheduler) reply(c *gctx, ev *store.GroupEvent, purpose, text string) {
 		s.planReply(c, ev, text)
 	case purpose == "dispatch":
 		s.dispatchReply(c, ev, text)
-	case purpose == "review":
+	case purpose == "review" || purpose == "review-final":
 		s.reviewReply(c, ev, text)
+	case purpose == "peer-review":
+		s.post(c, "review", ev.Target, c.g.Host, ev.Root, ev.Hop, ev.Depth, ev.TaskID, text, nil)
 	case purpose == "merge":
 		s.mergeReply(c, ev, text)
 	default:
@@ -552,10 +571,16 @@ func (s *Scheduler) chatReply(c *gctx, ev *store.GroupEvent, text string) {
 	rs := c.st.root(ev.Root)
 	// The host may hand in the plan on its own while discussing: a valid plan
 	// block counts even without a separate plan request (design 5).
-	if c.g.Phase == PhaseDiscuss && ev.Target == c.g.Host && !IsQuiet(text) &&
-		len(ParseBlocks(text, c.names()).Plans) > 0 {
-		s.planReply(c, ev, text)
-		return
+	if c.g.Phase == PhaseDiscuss && ev.Target == c.g.Host && ev.Round == c.st.Round &&
+		ev.Root == s.d.Store.GroupLastRoot(c.g.ID) && !IsQuiet(text) {
+		blocks := ParseBlocks(text, c.names())
+		if len(blocks.Assigns) > 0 && len(blocks.Errors) == 0 {
+			c.st.ExecRoot = ev.Root
+			c.st.PlanText = strings.TrimSpace(stripBlocks(text))
+			s.setPhase(c, PhaseExecute)
+			s.dispatchReply(c, ev, text)
+			return
+		}
 	}
 	if IsQuiet(text) {
 		s.post(c, "msg", ev.Target, "", ev.Root, ev.Hop, ev.Depth, ev.TaskID, text, map[string]any{"quiet": true})
@@ -605,18 +630,16 @@ func (s *Scheduler) fanout(c *gctx, root int64, from string, targets []string, h
 	}
 }
 
-// roundEnded runs when a delivery of a round got its reply: if nothing is left
-// in flight and the group is still discussing, the host is asked for the plan.
+// Ordinary conversation goes quiet once all handoffs have answered.
 func (s *Scheduler) roundEnded(c *gctx, root int64) {
-	if s.d.Store.GroupOutstanding(c.g.ID, root) > 0 {
+	if c.g.Phase != PhaseDiscuss {
 		return
 	}
-	rs := c.st.root(root)
-	if rs.Limited || rs.AtUser || rs.PlanAsked || c.g.Phase != PhaseDiscuss || root == 0 {
+	latest := s.d.Store.GroupLastRoot(c.g.ID)
+	if c.g.NeedsYou || c.st.root(latest).PlanAsked || s.d.Store.GroupOutstanding(c.g.ID, latest) > 0 {
 		return
 	}
-	rs.PlanAsked = true
-	s.deliver(c, dspec{Target: c.g.Host, Sender: "system", Root: root, Purpose: "plan"})
+	s.setPhase(c, PhaseIdle)
 }
 
 // planReply parses the host's plan.
@@ -723,8 +746,7 @@ func (s *Scheduler) startQueued(c *gctx) {
 	if n > free {
 		n = free
 	}
-	willRun := running + n
-	if !isGit && !c.st.NoGitNotice && (queued > 1 || willRun > 1) {
+	if !isGit && !c.st.NoGitNotice && queued > 1 {
 		c.st.NoGitNotice = true
 		s.system(c, "no_git", "群目录不是 git 仓库，没法给每个任务建独立副本，执行任务将一个接一个地做", false, "", nil)
 	}
@@ -737,11 +759,11 @@ func (s *Scheduler) startQueued(c *gctx) {
 			continue
 		}
 		started++
-		s.startTask(c, t, willRun, isGit)
+		s.startTask(c, t, isGit)
 	}
 }
 
-func (s *Scheduler) startTask(c *gctx, t *ExecTask, willRun int, isGit bool) {
+func (s *Scheduler) startTask(c *gctx, t *ExecTask, isGit bool) {
 	m := c.member(t.Member)
 	if m == nil {
 		t.Status = tsFailed
@@ -749,8 +771,7 @@ func (s *Scheduler) startTask(c *gctx, t *ExecTask, willRun int, isGit bool) {
 		return
 	}
 	if t.ExecSession == "" {
-		useWT := isGit && (t.Want == "new" || willRun >= 2)
-		if useWT {
+		if isGit {
 			wname := t.Name
 			if c.st.Round > 0 {
 				wname = fmt.Sprintf("r%d-%s", c.st.Round, t.Name)
@@ -765,10 +786,6 @@ func (s *Scheduler) startTask(c *gctx, t *ExecTask, willRun int, isGit bool) {
 			c.st.WorktreeSeen = true
 		} else {
 			t.Cwd = c.g.Cwd
-			t.Base = ""
-			if isGit {
-				t.Base = headSHA(c.g.Cwd)
-			}
 		}
 		sess := &store.Session{Agent: m.Agent, Cwd: t.Cwd, Title: store.TruncateTitle(fmt.Sprintf("%s · %s", c.g.Title, t.Name), 120),
 			Source: "group", Hidden: true}
@@ -903,6 +920,32 @@ func (s *Scheduler) resolveTargets(c *gctx, to string) []*ExecTask {
 // reviewReply applies the host's verdicts.
 func (s *Scheduler) reviewReply(c *gctx, ev *store.GroupEvent, text string) {
 	b := ParseBlocks(text, c.names())
+	if mstr(metaMap(ev.Meta), "purpose") == "review" && len(b.Reviews) == 0 && len(b.Errors) == 0 {
+		var reviews []dspec
+		for _, member := range ParseMentions(text, c.names()).Names {
+			if member == c.g.Host {
+				continue
+			}
+			var tasks []string
+			for _, task := range c.st.Tasks {
+				if task.Member != member && task.Status == tsReported {
+					tasks = append(tasks, fmt.Sprintf("- %s (%s): %s\n%s", task.Name, task.Member, task.Path, clip(task.Report, 2000)))
+				}
+			}
+			if len(tasks) > 0 {
+				reviews = append(reviews, dspec{Target: member, Sender: c.g.Host, Root: ev.Root,
+					Purpose: "peer-review", Body: strings.Join(tasks, "\n")})
+			}
+		}
+		if len(reviews) > 0 {
+			s.post(c, "review", ev.Target, "", ev.Root, ev.Hop, ev.Depth, ev.TaskID, text, nil)
+			for _, review := range reviews {
+				s.deliver(c, review)
+			}
+			s.finishPeerReview(c, ev.Root)
+			return
+		}
+	}
 	errs := b.Errors
 	if len(b.Reviews) == 0 && len(errs) == 0 {
 		errs = []string{"回复里没有找到 rymesh-review 块"}
@@ -1000,6 +1043,22 @@ func (s *Scheduler) reviewReply(c *gctx, ev *store.GroupEvent, text string) {
 	}
 }
 
+func (s *Scheduler) finishPeerReview(c *gctx, root int64) {
+	if c.g.Phase != PhaseReview || root != c.st.ExecRoot {
+		return
+	}
+	pending, err := s.d.Store.GroupUnanswered(c.g.ID)
+	if err != nil {
+		return
+	}
+	for _, ev := range pending {
+		if ev.Root == root && mstr(metaMap(ev.Meta), "purpose") == "peer-review" {
+			return
+		}
+	}
+	s.deliver(c, dspec{Target: c.g.Host, Sender: "system", Root: root, Purpose: "review-final"})
+}
+
 func containsTask(ts []*ExecTask, t *ExecTask) bool {
 	for _, x := range ts {
 		if x == t {
@@ -1012,22 +1071,20 @@ func containsTask(ts []*ExecTask, t *ExecTask) bool {
 // finish ends the round after every review passed: the group rests (idle)
 // until the user starts the next round.
 func (s *Scheduler) finish(c *gctx, ev *store.GroupEvent, text string) {
-	var branches []string
-	for _, t := range c.st.Tasks {
-		if t.Branch != "" {
-			branches = append(branches, t.Branch)
-		}
-	}
 	if summary := strings.TrimSpace(stripBlocks(text)); summary != "" {
 		s.post(c, "msg", ev.Target, "", ev.Root, ev.Hop, ev.Depth, ev.TaskID, summary, nil)
 	}
 	c.st.Merged = false
 	s.setPhase(c, PhaseIdle)
+	var branches []string
+	for _, t := range c.pendingTasks() {
+		branches = append(branches, t.Branch)
+	}
 	body := "全部任务审查通过，本轮结束。"
 	if len(branches) > 0 {
 		body += fmt.Sprintf("各分支：%s。点「合并」交给主 Agent 合并。", strings.Join(branches, "、"))
 	}
-	s.system(c, "done", body, true, "", map[string]any{"branches": branches})
+	s.system(c, "done", body, len(branches) > 0, "", map[string]any{"branches": branches})
 }
 
 func stripBlocks(text string) string {

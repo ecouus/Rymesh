@@ -185,7 +185,6 @@ Future<void> dispose(WidgetTester tester) async {
 }
 
 void main() {
-  main2();
   group('models', () {
     test('Group parses members, settings and flags', () {
       final g = Group.fromJson(groupJson(needsYou: true, unread: 3));
@@ -240,141 +239,35 @@ void main() {
     });
   });
 
-  testWidgets('timeline hides quiet replies and shows deliver pills', (
+  testWidgets('greeting and reply render without coordination events', (
     tester,
   ) async {
     final fake = Fake([
-      ev(1, 'msg', sender: 'user', body: 'design the login'),
+      ev(1, 'msg', sender: 'user', body: 'Hello'),
       ev(2, 'deliver', sender: 'claude', target: 'codex', hop: 2),
       ev(3, 'msg', sender: 'codex', body: 'visible reply'),
       ev(4, 'msg', sender: 'codex', body: 'quiet', meta: {'quiet': true}),
       ev(5, 'future', body: 'newer console note'),
+      ev(6, 'phase', meta: {'from': 'idle', 'to': 'discuss'}),
+      ev(7, 'plan', body: 'Greeting plan'),
+      ev(8, 'assign', body: 'Private assignment'),
+      ev(9, 'report', body: 'Private report'),
+      ev(10, 'review', body: 'Private review'),
     ]);
     await pumpGroup(tester, fake);
-    expect(find.text('claude → codex · 2/3'), findsOneWidget);
-    expect(find.byKey(const Key('deliver-2')), findsOneWidget);
+    expect(find.text('Hello'), findsOneWidget);
+    expect(find.text('claude → codex · 2/3'), findsNothing);
+    expect(find.text('Idle → Discussing'), findsNothing);
+    expect(find.text('Greeting plan'), findsNothing);
+    expect(find.text('Private assignment'), findsNothing);
+    expect(find.text('Private report'), findsNothing);
+    expect(find.text('Private review'), findsNothing);
     expect(find.byKey(const Key('msg-2')), findsNothing);
     expect(find.text('visible reply'), findsOneWidget);
     expect(find.byKey(const Key('msg-4')), findsNothing);
     expect(find.text('newer console note'), findsOneWidget);
     expect(find.byKey(const Key('group-phase-bar')), findsNothing);
     expect(find.byKey(const Key('group-member-strip')), findsNothing);
-    await dispose(tester);
-  });
-
-  testWidgets('plan card: approve sends the plan seq', (tester) async {
-    final fake = Fake([
-      ev(1, 'msg', sender: 'user', body: 'go'),
-      ev(2, 'plan', body: '1. do it', meta: {'title': 'Login'}),
-    ], phase: 'awaiting_approval');
-    await pumpGroup(tester, fake);
-    expect(find.byKey(const Key('plan-card-2')), findsOneWidget);
-    expect(find.byKey(const Key('plan-edit')), findsOneWidget);
-    expect(find.byKey(const Key('plan-reject')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('plan-approve')));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(fake.posts['/api/groups/g1/approve'], {
-      'plan_seq': 2,
-      'mode': 'execute',
-    });
-    await dispose(tester);
-  });
-
-  testWidgets('plan card: adopt ends the round without executing', (
-    tester,
-  ) async {
-    final fake = Fake([
-      ev(2, 'plan', body: 'conclusion', meta: {'title': 'T'}),
-    ], phase: 'awaiting_approval');
-    await pumpGroup(tester, fake);
-    await tester.tap(find.byKey(const Key('plan-adopt')));
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(fake.posts['/api/groups/g1/approve'], {
-      'plan_seq': 2,
-      'mode': 'adopt',
-    });
-    await dispose(tester);
-  });
-
-  testWidgets('plan card badge: adopted vs approved', (tester) async {
-    final adopted = Fake([
-      ev(2, 'plan', body: 'p'),
-      ev(
-        3,
-        'approve',
-        sender: 'user',
-        meta: {'approved': true, 'plan_seq': 2, 'mode': 'adopt'},
-      ),
-    ], phase: 'idle');
-    await pumpGroup(tester, adopted);
-    expect(find.text('Adopted'), findsNWidgets(2)); // badge and pill
-    expect(find.text('Approved'), findsNothing);
-    await dispose(tester);
-    final executed = Fake([
-      ev(2, 'plan', body: 'p'),
-      ev(
-        3,
-        'approve',
-        sender: 'user',
-        meta: {'approved': true, 'plan_seq': 2, 'mode': 'execute'},
-      ),
-    ], phase: 'execute');
-    await pumpGroup(tester, executed);
-    expect(find.text('Approved'), findsNWidgets(2));
-    expect(find.text('Adopted'), findsNothing);
-    await dispose(tester);
-  });
-
-  testWidgets('plan card: edit then approve and send back with a note', (
-    tester,
-  ) async {
-    final fake = Fake([
-      ev(2, 'plan', body: 'old plan'),
-    ], phase: 'awaiting_approval');
-    await pumpGroup(tester, fake);
-    await tester.tap(find.byKey(const Key('plan-edit')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('plan-edit-field')),
-      'new plan',
-    );
-    await tester.tap(find.byKey(const Key('plan-edit-submit')));
-    await tester.pumpAndSettle();
-    expect(fake.posts['/api/groups/g1/approve'], {
-      'plan_seq': 2,
-      'mode': 'execute',
-      'edited_text': 'new plan',
-    });
-    await tester.tap(find.byKey(const Key('plan-edit')));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const Key('plan-edit-field')), 'v3');
-    await tester.tap(find.byKey(const Key('plan-edit-adopt')));
-    await tester.pumpAndSettle();
-    expect(fake.posts['/api/groups/g1/approve'], {
-      'plan_seq': 2,
-      'mode': 'adopt',
-      'edited_text': 'v3',
-    });
-    await tester.tap(find.byKey(const Key('plan-reject')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('plan-reject-field')),
-      'too big',
-    );
-    await tester.tap(find.byKey(const Key('plan-reject-submit')));
-    await tester.pumpAndSettle();
-    expect(fake.posts['/api/groups/g1/approve'], {
-      'reject': true,
-      'note': 'too big',
-    });
-    await dispose(tester);
-  });
-
-  testWidgets('plan buttons disappear once the phase moved on', (tester) async {
-    final fake = Fake([ev(2, 'plan', body: 'p')], phase: 'execute');
-    await pumpGroup(tester, fake);
-    expect(find.byKey(const Key('plan-card-2')), findsOneWidget);
-    expect(find.byKey(const Key('plan-approve')), findsNothing);
     await dispose(tester);
   });
 
@@ -404,44 +297,8 @@ void main() {
       ),
     ]);
     await pumpGroup(tester, blocked);
-    expect(find.byKey(const Key('system-card-3')), findsOneWidget);
+    expect(find.byKey(const Key('notice-3')), findsNothing);
     expect(find.byKey(const Key('group-continue')), findsNothing);
-    await dispose(tester);
-  });
-
-  testWidgets('assign, report and review render as cards', (tester) async {
-    final fake = Fake([
-      ev(
-        4,
-        'assign',
-        sender: 'claude',
-        target: 'codex',
-        body: 'write api',
-        meta: {
-          'name': 'api',
-          'worktree_path': '/work/app/.rymesh/worktrees/g1/api',
-          'branch': 'rymesh/g1/api',
-        },
-      ),
-      ev(
-        5,
-        'report',
-        sender: 'codex',
-        body: 'done',
-        meta: {'diff_stat': ' a.go | 2 +-'},
-      ),
-      ev(
-        6,
-        'review',
-        body: 'ok',
-        meta: {'verdict': 'rework', 'to': 'codex', 'note': 'add tests'},
-      ),
-    ], phase: 'review');
-    await pumpGroup(tester, fake);
-    expect(find.byKey(const Key('assign-card-4')), findsOneWidget);
-    expect(find.text('Branch rymesh/g1/api'), findsOneWidget);
-    expect(find.text(' a.go | 2 +-'), findsOneWidget);
-    expect(find.text('add tests'), findsOneWidget);
     await dispose(tester);
   });
 
@@ -501,7 +358,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('group-merge-confirm')));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(done.posts.containsKey('/api/groups/g1/merge'), isTrue);
+    expect(done.posts['/api/groups/g1/merge'], {
+      'branches': ['rymesh/g1/r1-api'],
+    });
     await dispose(tester);
   });
 
@@ -594,8 +453,8 @@ void main() {
     );
     await check(
       Fake([], phase: 'awaiting_approval', claudeState: 'idle'),
-      'Awaiting your approval',
-      orange: true,
+      'Idle',
+      color: RymeshTheme.light.colorScheme.onSurfaceVariant,
     );
     await check(
       Fake([], phase: 'execute', progressDone: 1, progressTotal: 3),
@@ -834,28 +693,6 @@ void main() {
     );
   }
 
-  testWidgets('round_started renders as a divider', (tester) async {
-    final fake = Fake(
-      [
-        ev(
-          1,
-          'system',
-          sender: 'system',
-          body: 'Add signup',
-          meta: {'code': 'round_started', 'round': 2, 'title': 'Add signup'},
-          round: 2,
-        ),
-      ],
-      phase: 'discuss',
-      round: 2,
-    );
-    await pumpGroup(tester, fake);
-    expect(find.byKey(const Key('round-divider-1')), findsOneWidget);
-    expect(find.text('Round 2 · Add signup'), findsOneWidget);
-    expect(find.byKey(const Key('system-card-1')), findsNothing);
-    await dispose(tester);
-  });
-
   test('old done phase reads as idle; round fields parse', () {
     final g = Group.fromJson({...groupJson(phase: 'done'), 'round': 4});
     expect(g.phase, 'idle');
@@ -868,31 +705,6 @@ void main() {
       2,
     );
     expect(GroupEvent.fromJson(ev(1, 'msg', round: 3)).round, 3);
-  });
-
-  testWidgets('deliver pill shows hop only for chat', (tester) async {
-    final fake = Fake([
-      ev(
-        1,
-        'deliver',
-        sender: 'system',
-        target: 'codex',
-        hop: 3,
-        meta: {'purpose': 'plan'},
-      ),
-      ev(
-        2,
-        'deliver',
-        sender: 'claude',
-        target: 'codex',
-        hop: 1,
-        meta: {'purpose': 'chat'},
-      ),
-    ]);
-    await pumpGroup(tester, fake);
-    expect(find.text('system → codex · plan'), findsOneWidget);
-    expect(find.text('claude → codex · 1/3'), findsOneWidget);
-    await dispose(tester);
   });
 
   testWidgets('stop hides while awaiting approval and nothing runs', (
@@ -993,117 +805,5 @@ void main() {
     expect(members.firstWhere((m) => m['role'] == 'host')['name'], 'claude');
     expect(find.byKey(const Key('host-codex')), findsNothing);
     expect(result?.id, 'g1');
-  });
-}
-
-void main2() {
-  testWidgets('plan card drops the repeated title and steps label', (
-    tester,
-  ) async {
-    final fake = Fake([
-      ev(
-        2,
-        'plan',
-        body: '标题：Login flow\n步骤：\n1. build form\n2. wire api',
-        meta: {'title': 'Login flow'},
-      ),
-    ], phase: 'awaiting_approval');
-    await pumpGroup(tester, fake);
-    expect(find.text('Plan · Login flow'), findsOneWidget);
-    expect(find.textContaining('标题'), findsNothing);
-    expect(find.textContaining('步骤'), findsNothing);
-    expect(find.textContaining('build form'), findsOneWidget);
-    await dispose(tester);
-  });
-
-  test('cleanPlanBody only strips leading title and bare steps label', () {
-    expect(cleanPlanBody('Title: X\nSteps:\n1. a'), '1. a');
-    expect(cleanPlanBody('标题: X\n\n步骤：\n- a'), '- a');
-    expect(cleanPlanBody('标题：X\n1. a\n步骤：'), '1. a\n步骤：');
-    expect(cleanPlanBody('1. a\n标题：X'), '1. a\n标题：X');
-  });
-
-  testWidgets('dismissed plan: labeled, adopt only, then adopted', (
-    tester,
-  ) async {
-    final dismissed = Fake([
-      ev(2, 'plan', body: 'p'),
-      ev(
-        3,
-        'approve',
-        sender: 'user',
-        meta: {'approved': false, 'plan_seq': 2, 'mode': 'dismissed'},
-      ),
-    ], phase: 'discuss');
-    await pumpGroup(tester, dismissed);
-    expect(find.text('Set aside'), findsNWidgets(2)); // badge and pill
-    expect(find.byKey(const Key('plan-adopt')), findsOneWidget);
-    expect(find.byKey(const Key('plan-approve')), findsNothing);
-    expect(find.byKey(const Key('plan-edit')), findsNothing);
-    await tester.tap(find.byKey(const Key('plan-adopt')));
-    await tester.pump();
-    expect(dismissed.posts['/api/groups/g1/approve'], {
-      'plan_seq': 2,
-      'mode': 'adopt',
-    });
-    await dispose(tester);
-    final adopted = Fake([
-      ev(2, 'plan', body: 'p'),
-      ev(
-        3,
-        'approve',
-        sender: 'user',
-        meta: {'approved': false, 'plan_seq': 2, 'mode': 'dismissed'},
-      ),
-      ev(
-        4,
-        'approve',
-        sender: 'user',
-        meta: {'approved': true, 'plan_seq': 2, 'mode': 'adopt'},
-      ),
-    ], phase: 'idle');
-    await pumpGroup(tester, adopted);
-    expect(find.text('Set aside'), findsOneWidget); // the old pill only
-    expect(find.text('Adopted'), findsNWidgets(2));
-    expect(find.byKey(const Key('plan-adopt')), findsNothing);
-    await dispose(tester);
-    final busy = Fake([
-      ev(2, 'plan', body: 'p'),
-      ev(
-        3,
-        'approve',
-        sender: 'user',
-        meta: {'approved': false, 'plan_seq': 2, 'mode': 'dismissed'},
-      ),
-    ], phase: 'execute');
-    await pumpGroup(tester, busy);
-    expect(find.byKey(const Key('plan-adopt')), findsNothing);
-    await dispose(tester);
-  });
-
-  testWidgets('first open lands at the bottom with a tall plan card', (
-    tester,
-  ) async {
-    final steps = List.generate(
-      40,
-      (i) => '${i + 1}. step number $i',
-    ).join('\n');
-    final fake = Fake([
-      for (var i = 1; i <= 12; i++)
-        ev(i, 'msg', sender: i.isEven ? 'claude' : 'user', body: 'chatter $i'),
-      ev(20, 'plan', body: '标题：T\n步骤：\n$steps', meta: {'title': 'T'}),
-    ], phase: 'awaiting_approval');
-    await pumpGroup(tester, fake);
-    final view = tester.view.physicalSize;
-    for (final k in [
-      'plan-adopt',
-      'plan-approve',
-      'plan-edit',
-      'plan-reject',
-    ]) {
-      final r = tester.getRect(find.byKey(Key(k)));
-      expect(r.bottom <= view.height && r.top >= 0, isTrue, reason: k);
-    }
-    await dispose(tester);
   });
 }

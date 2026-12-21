@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/client.dart';
@@ -115,7 +114,9 @@ class _GroupScreenState extends State<GroupScreen>
         _failure = null;
       });
       _jumpToEnd();
-      _maybeLoadOlder();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _maybeLoadOlder();
+      });
       _listen();
       unawaited(_refreshGroup());
     } catch (error) {
@@ -321,95 +322,15 @@ class _GroupScreenState extends State<GroupScreen>
     if (updated != null && mounted) setState(() => group = updated);
   }
 
-  Future<void> _approve(GroupEvent plan, {String mode = 'execute'}) => _run(
-    () => widget.api.approveGroupPlan(
-      id,
-      plan.seq,
-      mode: mode,
-      node: widget.node,
-    ),
-  );
-
-  Future<void> _editAndApprove(GroupEvent plan) async {
-    final controller = TextEditingController(text: plan.body);
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text(S.of(c, 'grpEditPlan')),
-        content: TextField(
-          key: const Key('plan-edit-field'),
-          controller: controller,
-          maxLines: 12,
-          minLines: 5,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: Text(S.of(c, 'cancel')),
-          ),
-          OutlinedButton(
-            key: const Key('plan-edit-adopt'),
-            onPressed: () => Navigator.pop(c, 'adopt'),
-            child: Text(S.of(c, 'grpAdopt')),
-          ),
-          FilledButton(
-            key: const Key('plan-edit-submit'),
-            onPressed: () => Navigator.pop(c, 'execute'),
-            child: Text(S.of(c, 'grpApproveEdited')),
-          ),
-        ],
-      ),
-    );
-    final text = controller.text;
-    if (choice == null || text.trim().isEmpty) return;
-    await _run(
-      () => widget.api.approveGroupPlan(
-        id,
-        plan.seq,
-        editedText: text,
-        mode: choice,
-        node: widget.node,
-      ),
-    );
-  }
-
-  Future<void> _reject() async {
-    final controller = TextEditingController();
-    final note = await showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text(S.of(c, 'grpReject')),
-        content: TextField(
-          key: const Key('plan-reject-field'),
-          controller: controller,
-          maxLines: 4,
-          minLines: 2,
-          decoration: InputDecoration(hintText: S.of(c, 'grpRejectNote')),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: Text(S.of(c, 'cancel')),
-          ),
-          FilledButton(
-            key: const Key('plan-reject-submit'),
-            onPressed: () => Navigator.pop(c, controller.text),
-            child: Text(S.of(c, 'grpRejectConfirm')),
-          ),
-        ],
-      ),
-    );
-    if (note == null) return;
-    await _run(
-      () => widget.api.rejectGroupPlan(id, note.trim(), node: widget.node),
-    );
-  }
-
   Future<void> _merge() async {
+    final branches = List<String>.of(group.pendingBranches);
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        content: Text(S.of(c, 'grpMergeConfirm')),
+        title: Text(S.of(c, 'grpMerge')),
+        content: Text(
+          '${S.of(c, 'grpMergeConfirm')}\n\n${branches.join('\n')}',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, false),
@@ -423,8 +344,15 @@ class _GroupScreenState extends State<GroupScreen>
         ],
       ),
     );
-    if (ok == true) {
-      await _run(() => widget.api.groupAction(id, 'merge', node: widget.node));
+    if (ok == true && mounted) {
+      await _run(
+        () => widget.api.groupAction(
+          id,
+          'merge',
+          node: widget.node,
+          body: {'branches': branches},
+        ),
+      );
     }
   }
 
@@ -458,35 +386,24 @@ class _GroupScreenState extends State<GroupScreen>
     }
   }
 
-  List<GroupEvent> get _visible =>
-      (_events.values.where((e) => !e.hidden).toList()
-        ..sort((a, b) => a.seq.compareTo(b.seq)));
-
-  /// How the user approved plan [seq]: `adopt`, `execute`, or null.
-  String? _approvalMode(int seq) {
-    for (final e in _events.values) {
-      if (e.kind == 'approve' &&
-          e.meta['approved'] == true &&
-          (e.meta['plan_seq'] as num?)?.toInt() == seq) {
-        return e.meta['mode']?.toString() == 'adopt' ? 'adopt' : 'execute';
-      }
-    }
-    return null;
-  }
-
-  /// Whether plan [seq] was set aside (a message arrived while it waited) and
-  /// not adopted since.
-  bool _dismissed(int seq) {
-    var out = false;
-    for (final e in _events.values) {
-      if (e.kind != 'approve' || (e.meta['plan_seq'] as num?)?.toInt() != seq) {
-        continue;
-      }
-      if (e.meta['mode'] == 'dismissed') out = true;
-      if (e.meta['mode'] == 'adopt' && e.meta['approved'] == true) out = false;
-    }
-    return out;
-  }
+  List<GroupEvent> get _visible => _events.values.where((event) {
+    if (event.hidden) return false;
+    return switch (event.kind) {
+      'msg' =>
+        event.fromUser || stripRymeshBlocks(event.body).trim().isNotEmpty,
+      'system' =>
+        event.meta['needs_you'] == true &&
+            !const {'done', 'block_error'}.contains(event.meta['code']),
+      'deliver' ||
+      'phase' ||
+      'plan' ||
+      'approve' ||
+      'assign' ||
+      'report' ||
+      'review' => false,
+      _ => event.body.trim().isNotEmpty,
+    };
+  }).toList()..sort((a, b) => a.seq.compareTo(b.seq));
 
   /// Stop only makes sense while something runs or the pipeline is moving.
   bool get _showStop {
@@ -511,7 +428,6 @@ class _GroupScreenState extends State<GroupScreen>
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final events = _visible;
-    final latestPlan = events.where((e) => e.kind == 'plan').lastOrNull;
     final latestLimit = events
         .where((e) => e.kind == 'system' && e.meta['code'] == 'limit')
         .lastOrNull;
@@ -623,7 +539,7 @@ class _GroupScreenState extends State<GroupScreen>
                                 ],
                               ),
                             )
-                          : events.isEmpty
+                          : events.isEmpty && !_hasMore
                           ? Center(
                               key: const ValueKey('group-empty'),
                               child: Text(
@@ -633,7 +549,7 @@ class _GroupScreenState extends State<GroupScreen>
                                 ),
                               ),
                             )
-                          : _timeline(events, latestPlan),
+                          : _timeline(events),
                     ),
                   ),
                 ),
@@ -705,7 +621,7 @@ class _GroupScreenState extends State<GroupScreen>
     ),
   );
 
-  Widget _timeline(List<GroupEvent> events, GroupEvent? latestPlan) {
+  Widget _timeline(List<GroupEvent> events) {
     final split = events.indexWhere((event) => event.seq >= _centerSeq);
     final olderCount = split < 0 ? events.length : split;
     final dates = <int, String>{};
@@ -730,11 +646,7 @@ class _GroupScreenState extends State<GroupScreen>
       currentCount: events.length - olderCount,
       itemBuilder: (context, index) {
         final event = events[index];
-        final tile = _eventTile(
-          context,
-          event,
-          isLatestPlan: event.seq == latestPlan?.seq,
-        );
+        final tile = _eventTile(event);
         final date = dates[event.seq];
         if (date == null) return tile;
         return Column(children: [conversationDateChip(context, date), tile]);
@@ -813,178 +725,17 @@ class _GroupScreenState extends State<GroupScreen>
     );
   }
 
-  String _deliverText(BuildContext c, GroupEvent e) {
-    final purpose = e.meta['purpose']?.toString() ?? '';
-    final base = '${e.sender} → ${e.target}';
-    if (purpose.isEmpty || purpose == 'chat') {
-      return '$base · ${e.hop}/${group.settings.maxHops}';
+  Widget _eventTile(GroupEvent event) {
+    if (event.kind == 'msg') {
+      return _MessageTile(
+        group: group,
+        event: event.fromUser
+            ? event
+            : event.withBody(stripRymeshBlocks(event.body)),
+        onOpen: _openMember,
+      );
     }
-    const known = {
-      'plan': 'grpPurposePlan',
-      'dispatch': 'grpPurposeDispatch',
-      'assign': 'grpPurposeDispatch',
-      'review': 'grpPurposeReview',
-      'merge': 'grpPurposeMerge',
-      'rework': 'grpPurposeRework',
-    };
-    final key = known[purpose];
-    return key == null ? base : '$base · ${S.of(c, key)}';
-  }
-
-  Widget _eventTile(
-    BuildContext c,
-    GroupEvent e, {
-    required bool isLatestPlan,
-  }) {
-    switch (e.kind) {
-      case 'msg':
-        final shown = stripRymeshBlocks(e.body);
-        if (shown.trim().isEmpty && e.body.trim().isNotEmpty) {
-          return const SizedBox.shrink();
-        }
-        return _MessageTile(
-          group: group,
-          event: shown == e.body ? e : e.withBody(shown),
-          onOpen: _openMember,
-        );
-      case 'deliver':
-        return _Pill(key: Key('deliver-${e.seq}'), text: _deliverText(c, e));
-      case 'phase':
-        final from = e.meta['from']?.toString() ?? '';
-        final to = e.meta['to']?.toString() ?? '';
-        return _Pill(
-          key: Key('phase-${e.seq}'),
-          text: from.isEmpty
-              ? phaseLabel(c, to)
-              : '${phaseLabel(c, from)} → ${phaseLabel(c, to)}',
-          strong: true,
-        );
-      case 'plan':
-        final awaiting = group.phase == 'awaiting_approval' && isLatestPlan;
-        final mode = _approvalMode(e.seq);
-        final dismissed = !awaiting && mode == null && _dismissed(e.seq);
-        final canAdoptLater =
-            dismissed && (group.phase == 'idle' || group.phase == 'discuss');
-        return _Card(
-          key: Key('plan-card-${e.seq}'),
-          icon: Icons.assignment_outlined,
-          title: e.meta['title']?.toString().isNotEmpty == true
-              ? '${S.of(c, 'grpPlanCard')} · ${e.meta['title']}'
-              : S.of(c, 'grpPlanCard'),
-          accent: Theme.of(c).colorScheme.primary,
-          badge: dismissed
-              ? S.of(c, 'grpDismissed')
-              : mode == 'adopt'
-              ? S.of(c, 'grpAdopted')
-              : (mode != null || (e.seq == group.approvedPlanSeq && e.seq > 0))
-              ? S.of(c, 'grpApproved')
-              : null,
-          body: cleanPlanBody(e.body),
-          actions: canAdoptLater
-              ? [
-                  OutlinedButton(
-                    key: const Key('plan-adopt'),
-                    onPressed: () => _approve(e, mode: 'adopt'),
-                    child: Text(S.of(c, 'grpAdopt')),
-                  ),
-                ]
-              : awaiting
-              ? [
-                  OutlinedButton(
-                    key: const Key('plan-adopt'),
-                    onPressed: () => _approve(e, mode: 'adopt'),
-                    child: Text(S.of(c, 'grpAdopt')),
-                  ),
-                  FilledButton(
-                    key: const Key('plan-approve'),
-                    onPressed: () => _approve(e),
-                    child: Text(S.of(c, 'grpApprove')),
-                  ),
-                  OutlinedButton(
-                    key: const Key('plan-edit'),
-                    onPressed: () => _editAndApprove(e),
-                    child: Text(S.of(c, 'grpEditApprove')),
-                  ),
-                  TextButton(
-                    key: const Key('plan-reject'),
-                    onPressed: _reject,
-                    child: Text(S.of(c, 'grpReject')),
-                  ),
-                ]
-              : const [],
-        );
-      case 'approve':
-        return _Pill(
-          key: Key('approve-${e.seq}'),
-          text: e.meta['mode'] == 'dismissed'
-              ? S.of(c, 'grpDismissed')
-              : e.meta['mode'] == 'adopt'
-              ? S.of(c, 'grpAdopted')
-              : S.of(c, 'grpApproved'),
-          strong: true,
-        );
-      case 'assign':
-        final name = e.meta['name']?.toString() ?? '';
-        final path = e.meta['worktree_path']?.toString() ?? '';
-        final branch = e.meta['branch']?.toString() ?? '';
-        return _Card(
-          key: Key('assign-card-${e.seq}'),
-          icon: Icons.account_tree_outlined,
-          title: fmt(c, 'grpAssign', e.target.isEmpty ? name : e.target),
-          accent: memberColor(group, e.target),
-          body: e.body,
-          footnotes: [
-            if (path.isNotEmpty) fmt(c, 'grpWorktree', path),
-            if (branch.isNotEmpty) fmt(c, 'grpBranch', branch),
-          ],
-        );
-      case 'report':
-        final stat = e.meta['diff_stat']?.toString() ?? '';
-        return _Card(
-          key: Key('report-card-${e.seq}'),
-          icon: Icons.fact_check_outlined,
-          title: fmt(c, 'grpReport', e.sender),
-          accent: memberColor(group, e.sender),
-          body: e.body,
-          mono: stat,
-        );
-      case 'review':
-        final pass = e.meta['verdict'] == 'pass';
-        final to = e.meta['to']?.toString() ?? '';
-        final note = e.meta['note']?.toString() ?? '';
-        return _Card(
-          key: Key('review-card-${e.seq}'),
-          icon: pass ? Icons.check_circle_outline : Icons.replay,
-          title: pass
-              ? S.of(c, 'grpReviewPass')
-              : fmt(c, 'grpReviewRework', to),
-          accent: pass ? RymeshTheme.success : RymeshTheme.warning,
-          body: note.isNotEmpty ? note : e.body,
-        );
-      case 'system':
-        if (e.meta['code'] == 'round_started') {
-          return _RoundDivider(
-            key: Key('round-divider-${e.seq}'),
-            round: (e.meta['round'] as num?)?.toInt() ?? e.round,
-            title: e.meta['title']?.toString() ?? e.body,
-          );
-        }
-        final limit = e.meta['code'] == 'limit';
-        return _Card(
-          key: Key('system-card-${e.seq}'),
-          icon: limit ? Icons.speed : Icons.info_outline,
-          title: limit ? S.of(c, 'grpLimit') : S.of(c, 'grpSystem'),
-          accent: e.meta['needs_you'] == true
-              ? RymeshTheme.warning
-              : Theme.of(c).colorScheme.onSurfaceVariant,
-          body: e.body,
-        );
-      default:
-        // Unknown kinds from a newer console: show the text, never crash.
-        return e.body.isEmpty
-            ? const SizedBox.shrink()
-            : _Pill(key: Key('unknown-${e.seq}'), text: e.body);
-    }
+    return _Pill(key: Key('notice-${event.seq}'), text: event.body);
   }
 }
 
@@ -1055,46 +806,9 @@ class _StatusSheet extends StatelessWidget {
   }
 }
 
-class _RoundDivider extends StatelessWidget {
-  const _RoundDivider({super.key, required this.round, required this.title});
-  final int round;
-  final String title;
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final label = fmt(context, 'grpRoundDivider', round);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        children: [
-          Expanded(child: Divider(color: colors.outlineVariant)),
-          Flexible(
-            flex: 4,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Text(
-                title.isEmpty ? label : '$label · $title',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ),
-          Expanded(child: Divider(color: colors.outlineVariant)),
-        ],
-      ),
-    );
-  }
-}
-
 class _Pill extends StatelessWidget {
-  const _Pill({super.key, required this.text, this.strong = false});
+  const _Pill({super.key, required this.text});
   final String text;
-  final bool strong;
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -1108,166 +822,8 @@ class _Pill extends StatelessWidget {
         ),
         child: Text(
           text,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
-            color: colors.onSurfaceVariant,
-          ),
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
         ),
-      ),
-    );
-  }
-}
-
-class _Card extends StatelessWidget {
-  const _Card({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.accent,
-    this.body = '',
-    this.badge,
-    this.mono = '',
-    this.footnotes = const [],
-    this.actions = const [],
-  });
-  final IconData icon;
-  final String title, body, mono;
-  final String? badge;
-  final Color accent;
-  final List<String> footnotes;
-  final List<Widget> actions;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6),
-      decoration: BoxDecoration(
-        color: RymeshTheme.chatBubble(context),
-        borderRadius: BorderRadius.circular(RymeshTheme.cardRadius),
-        border: Border.all(color: accent.withValues(alpha: 0.55)),
-      ),
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 18, color: accent),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: accent,
-                    fontSize: 14,
-                  ),
-                ),
-              ),
-              if (badge != null)
-                Text(
-                  badge!,
-                  style: const TextStyle(
-                    color: RymeshTheme.success,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-            ],
-          ),
-          if (body.isNotEmpty) ...[const SizedBox(height: 6), _Markdown(body)],
-          if (mono.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              mono,
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 12,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-          ],
-          for (final note in footnotes)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                note,
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-            ),
-          if (actions.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Wrap(spacing: 8, runSpacing: 4, children: actions),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// Agents often repeat the title and a "Steps:" label inside the plan block;
-/// the card header already shows the title, so drop those leading lines.
-String cleanPlanBody(String body) {
-  final lines = body.split('\n');
-  var i = 0;
-  while (i < lines.length && lines[i].trim().isEmpty) {
-    i++;
-  }
-  if (i >= lines.length ||
-      !RegExp(
-        r'^(标题|title)\s*[:：]',
-        caseSensitive: false,
-      ).hasMatch(lines[i].trim())) {
-    return body;
-  }
-  i++;
-  var j = i;
-  while (j < lines.length && lines[j].trim().isEmpty) {
-    j++;
-  }
-  if (j < lines.length &&
-      RegExp(
-        r'^(步骤|steps)\s*[:：]\s*$',
-        caseSensitive: false,
-      ).hasMatch(lines[j].trim())) {
-    i = j + 1;
-  }
-  return lines.skip(i).join('\n').trimLeft();
-}
-
-class _Markdown extends StatelessWidget {
-  const _Markdown(this.data);
-  final String data;
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return MarkdownBody(
-      key: ValueKey(Theme.of(context).brightness),
-      data: data,
-      styleSheet: MarkdownStyleSheet(
-        p: TextStyle(fontSize: 15, height: 1.5, color: scheme.onSurface),
-        pPadding: const EdgeInsets.only(bottom: 6),
-        blockSpacing: 6,
-        strong: TextStyle(fontWeight: FontWeight.w700, color: scheme.onSurface),
-        code: TextStyle(
-          fontFamily: 'monospace',
-          fontSize: 14,
-          color: scheme.onSurfaceVariant,
-          backgroundColor: Colors.transparent,
-        ),
-        codeblockPadding: const EdgeInsets.all(12),
-        codeblockDecoration: BoxDecoration(
-          color: scheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        listBullet: TextStyle(
-          fontSize: 15,
-          height: 1.5,
-          color: scheme.onSurface,
-        ),
-        blockquote: TextStyle(color: scheme.onSurfaceVariant),
       ),
     );
   }

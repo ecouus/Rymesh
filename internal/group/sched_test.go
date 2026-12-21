@@ -11,7 +11,7 @@ func twoMembers() []MemberReq {
 	return []MemberReq{{Agent: "claude", Role: "host"}, {Agent: "codex"}}
 }
 
-func TestDiscussionFlowAndPlan(t *testing.T) {
+func TestDiscussionSettlesWithoutPlan(t *testing.T) {
 	w := newWorld(t)
 	g := w.newGroup(twoMembers()...)
 	if g.Host != "claude" || len(g.Members) != 2 || g.Members[1].Name != "codex" || g.Phase != PhaseIdle {
@@ -41,19 +41,18 @@ func TestDiscussionFlowAndPlan(t *testing.T) {
 	for _, e := range kinds(evs, "deliver") {
 		delivers = append(delivers, strings.Join([]string{e.Sender, e.Target, string(rune('0' + e.Hop)), mstr(metaMap(e.Meta), "purpose")}, ">"))
 	}
-	want := "user>codex>1>chat,codex>claude>2>chat,system>claude>3>plan"
+	want := "user>codex>1>chat,codex>claude>2>chat"
 	if strings.Join(delivers, ",") != want {
 		t.Fatalf("delivers = %v, want %s", delivers, want)
 	}
-	if p := kinds(evs, "plan"); len(p) != 1 || mstr(metaMap(p[0].Meta), "title") != "做登录" {
+	if p := kinds(evs, "plan"); len(p) != 0 {
 		t.Fatalf("plan events = %+v", p)
 	}
 	v, _ := w.s.View(g.ID)
-	if v.Phase != PhaseAwaitingApproval || !v.NeedsYou {
+	if v.Phase != PhaseIdle || v.NeedsYou {
 		t.Fatalf("view = %+v", v)
 	}
-	// Incremental prompts: codex's first prompt has the group rules, claude's
-	// plan request carries the history since it last spoke.
+	// The first prompt carries the group rules.
 	if !strings.Contains(w.log[0], "多 Agent") && !strings.Contains(w.log[0], "群") {
 		t.Fatalf("log = %v", w.log)
 	}
@@ -213,7 +212,7 @@ func TestBlockErrorsFeedBackThenPause(t *testing.T) {
 		return "ok"
 	}
 	_, _, _ = w.s.Send(g.ID, "hi", "")
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	if fixes != 2 {
 		t.Fatalf("fix prompts = %d, want block_retry (2)", fixes)
 	}
@@ -237,7 +236,7 @@ func TestOnlyUserApproves(t *testing.T) {
 		return "方案已批准，开始执行！ ```rymesh-assign\n- to: codex\n  task: x\n```"
 	}
 	_, _, _ = w.s.Send(g.ID, "hi", "")
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	v, _ := w.s.View(g.ID)
 	if v.Phase != PhaseAwaitingApproval {
 		t.Fatalf("phase = %s", v.Phase)
@@ -291,7 +290,7 @@ func TestStopAndResume(t *testing.T) {
 		t.Fatalf("resume should re-run the cut-off turn, pending = %d", len(pend))
 	}
 	w.run(g.ID)
-	if v, _ := w.s.View(g.ID); v.Phase != PhaseAwaitingApproval {
+	if v, _ := w.s.View(g.ID); v.Phase != PhaseIdle {
 		t.Fatalf("phase = %s", v.Phase)
 	}
 }
@@ -387,25 +386,25 @@ func TestMemberManagement(t *testing.T) {
 	}
 }
 
-func TestHostPlanBlockInDiscussGoesToApproval(t *testing.T) {
+func TestHostPlanBlockInDiscussDoesNotTriggerApproval(t *testing.T) {
 	w := newWorld(t)
 	g := w.newGroup(twoMembers()...)
 	w.script = func(w *world, m, p string, _ *store.Task) string {
-		return planReply + "\n请 @user 确认，批准后开工。"
+		return planReply
 	}
 	_, _, _ = w.s.Send(g.ID, "设计下登录", "")
 	w.run(g.ID)
 	v, _ := w.s.View(g.ID)
-	if v.Phase != PhaseAwaitingApproval || !v.NeedsYou {
+	if v.Phase != PhaseIdle || v.NeedsYou {
 		t.Fatalf("view = %+v", v)
 	}
-	if len(kinds(w.events(g.ID), "plan")) != 1 || len(w.log) != 1 {
-		t.Fatalf("one plan, no extra request: %v", w.log)
+	if len(kinds(w.events(g.ID), "plan")) != 0 || len(w.log) != 1 {
+		t.Fatalf("no approval and no extra request: %v", w.log)
 	}
 }
 
 func TestRulesTellNotToAskUserApproval(t *testing.T) {
-	if !strings.Contains(pr("rules"), "不要 @user") || !strings.Contains(pr("rules"), "rymesh-plan") {
+	if !strings.Contains(pr("rules"), "闲聊、问答") || !strings.Contains(pr("rules"), "只有用户点合并后") {
 		t.Fatal("rules lack the approval guidance")
 	}
 }

@@ -124,6 +124,16 @@ func (w *world) run(groupID string) {
 	w.t.Fatal("run: too many tasks")
 }
 
+// Legacy clients can still request a plan explicitly.
+func (w *world) runExplicitPlan(groupID string) {
+	w.t.Helper()
+	w.run(groupID)
+	if err := w.s.RequestPlan(groupID); err != nil {
+		w.t.Fatal(err)
+	}
+	w.run(groupID)
+}
+
 func (w *world) events(groupID string) []*store.GroupEvent {
 	evs, _ := w.st.GroupEventsAfter(groupID, 0, 1000)
 	return evs

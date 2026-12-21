@@ -67,10 +67,7 @@ class RymeshApi {
     final data = decoded is Map<String, dynamic> ? decoded : null;
     final status = res.statusCode;
     if (!loginRedirect && (status < 200 || status >= 300)) {
-      throw ApiException(
-        data?['error']?.toString() ?? 'HTTP $status',
-        status,
-      );
+      throw ApiException(data?['error']?.toString() ?? 'HTTP $status', status);
     }
     final emptySnapshot =
         path.endsWith('/snapshot') &&
@@ -779,8 +776,9 @@ class RymeshApi {
     String id,
     String action, {
     String node = 'local',
+    Json body = const {},
   }) async {
-    await _request('POST', '${_g(id)}/$action', body: const {}, node: node);
+    await _request('POST', '${_g(id)}/$action', body: body, node: node);
   }
 
   Future<void> approveGroupPlan(

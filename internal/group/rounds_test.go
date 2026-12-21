@@ -71,7 +71,7 @@ func TestRoundsLifecycleAndMerge(t *testing.T) {
 		if _, _, err := w.s.Send(g.ID, msg, ""); err != nil {
 			t.Fatal(err)
 		}
-		w.run(g.ID)
+		w.runExplicitPlan(g.ID)
 		plan := w.st.GroupLatestPlan(g.ID)
 		if _, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: plan.Seq, Mode: "execute"}); err != nil {
 			t.Fatal(err)
@@ -154,7 +154,7 @@ func TestAdoptEndsRoundWithoutDispatch(t *testing.T) {
 	if _, _, err := w.s.Send(g.ID, "讨论一下方案", ""); err != nil {
 		t.Fatal(err)
 	}
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	plan := w.st.GroupLatestPlan(g.ID)
 	if _, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: plan.Seq, Mode: "bogus"}); err == nil {
 		t.Fatal("unknown mode must be refused")
@@ -225,7 +225,7 @@ func TestMessageDismissesPendingPlan(t *testing.T) {
 	if _, _, err := w.s.Send(g.ID, "讨论一下", ""); err != nil {
 		t.Fatal(err)
 	}
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	plan := w.st.GroupLatestPlan(g.ID)
 	if v, _ := w.s.View(g.ID); v.Phase != PhaseAwaitingApproval || v.Round != 1 {
 		t.Fatalf("view = %+v", v)
@@ -293,7 +293,7 @@ func TestExecuteDismissedPlanIs409(t *testing.T) {
 		return "quiet"
 	}
 	_, _, _ = w.s.Send(g.ID, "讨论一下", "")
-	w.run(g.ID)
+	w.runExplicitPlan(g.ID)
 	plan := w.st.GroupLatestPlan(g.ID)
 	_, _, _ = w.s.Send(g.ID, "换个思路", "")
 	// The new round may be back at awaiting_approval with a newer plan.

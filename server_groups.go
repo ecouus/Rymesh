@@ -76,8 +76,25 @@ func (s *Server) groupRoutes() {
 	m.HandleFunc("POST /api/groups/{id}/continue", s.authed(s.groupAction((*group.Scheduler).Continue)))
 	m.HandleFunc("POST /api/groups/{id}/stop", s.authed(s.groupAction((*group.Scheduler).Stop)))
 	m.HandleFunc("POST /api/groups/{id}/resume", s.authed(s.groupAction((*group.Scheduler).Resume)))
-	m.HandleFunc("POST /api/groups/{id}/merge", s.authed(s.groupAction((*group.Scheduler).Merge)))
+	m.HandleFunc("POST /api/groups/{id}/merge", s.authed(s.handleGroupMerge))
 	m.HandleFunc("GET /api/groups/{id}/export", s.authed(s.handleGroupExport))
+}
+
+func (s *Server) handleGroupMerge(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Branches []string `json:"branches"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &req); err != nil {
+			return
+		}
+	}
+	g, err := s.groups.MergeBranches(r.PathValue("id"), req.Branches)
+	if err != nil {
+		groupErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"group": g})
 }
 
 func groupErr(w http.ResponseWriter, err error) {

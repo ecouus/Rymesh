@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"rymesh/internal/store"
@@ -538,7 +539,7 @@ func (s *Scheduler) RequestPlan(id string) error {
 	if err != nil {
 		return err
 	}
-	if c.g.Phase != PhaseDiscuss && c.g.Phase != PhaseAwaitingApproval {
+	if c.g.Phase != PhaseIdle && c.g.Phase != PhaseDiscuss && c.g.Phase != PhaseAwaitingApproval {
 		return errf(409, "当前阶段（%s）不能再要方案", phaseLabel(c.g.Phase))
 	}
 	root := s.d.Store.GroupLastRoot(id)
@@ -546,6 +547,9 @@ func (s *Scheduler) RequestPlan(id string) error {
 		return errf(409, "还没有讨论内容，先发一条消息")
 	}
 	rs := c.st.root(root)
+	if c.g.Phase == PhaseIdle {
+		s.setPhase(c, PhaseDiscuss)
+	}
 	rs.PlanAsked = true
 	rs.Limited = false
 	c.g.NeedsYou = false
@@ -798,6 +802,12 @@ func (s *Scheduler) cancelledOnly(taskID string) bool {
 
 // Merge hands the finished branches to the host to merge.
 func (s *Scheduler) Merge(id string) (*GroupView, error) {
+	return s.MergeBranches(id, nil)
+}
+
+// MergeBranches checks that the branches shown in the confirmation still match.
+// A nil list keeps compatibility with older clients.
+func (s *Scheduler) MergeBranches(id string, confirmed []string) (*GroupView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, err := s.load(id)
@@ -807,17 +817,33 @@ func (s *Scheduler) Merge(id string) (*GroupView, error) {
 	if c.g.Phase == PhaseExecute || c.g.Phase == PhaseReview || c.g.Phase == PhasePaused {
 		return nil, errf(409, "执行、审查或暂停时不能合并，等本轮结束后再合并")
 	}
-	var lines []string
+	var lines, branches []string
 	for _, t := range c.pendingTasks() {
 		lines = append(lines, pr("merge.line", t.Branch, t.Path, t.Name))
+		branches = append(branches, t.Branch)
 	}
 	if len(lines) == 0 {
 		return nil, errf(409, "没有需要合并的分支")
 	}
+	if confirmed != nil && !slices.Equal(confirmed, branches) {
+		return nil, errf(409, "待合并分支已变化，请刷新后重新确认")
+	}
+	pending, err := s.d.Store.GroupUnanswered(id)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range pending {
+		if mstr(metaMap(e.Meta), "purpose") == "merge" {
+			return nil, errf(409, "已有合并正在进行")
+		}
+	}
 	body := pr("merge", strings.Join(lines, "\n"))
 	c.g.NeedsYou = false
-	s.deliver(c, dspec{Target: c.g.Host, Sender: "user", Root: c.st.ExecRoot, Purpose: "merge", Body: body})
+	_, ok := s.deliver(c, dspec{Target: c.g.Host, Sender: "user", Root: c.st.ExecRoot, Purpose: "merge", Body: body})
 	s.save(c)
+	if !ok {
+		return nil, errf(409, "无法启动合并，请查看群状态后重试")
+	}
 	return s.viewOf(id)
 }
 

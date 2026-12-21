@@ -165,11 +165,17 @@ class _GroupScreenState extends State<GroupScreen> {
       !_scroll.hasClients ||
       _scroll.position.maxScrollExtent - _scroll.position.pixels < 160;
 
-  void _jumpToEnd() {
+  void _jumpToEnd() => _settleAtEnd(0, -1);
+
+  /// Jump to the bottom after the next layout, then keep doing so while the
+  /// scroll extent still changes: lazily built, async-sized cards (markdown)
+  /// make the first estimate too short.
+  void _settleAtEnd(int round, double lastExtent) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
+      if (!mounted || !_scroll.hasClients) return;
+      final max = _scroll.position.maxScrollExtent;
+      if (_scroll.position.pixels != max) _scroll.jumpTo(max);
+      if (round < 8 && max != lastExtent) _settleAtEnd(round + 1, max);
     });
   }
 
@@ -425,6 +431,20 @@ class _GroupScreenState extends State<GroupScreen> {
       }
     }
     return null;
+  }
+
+  /// Whether plan [seq] was set aside (a message arrived while it waited) and
+  /// not adopted since.
+  bool _dismissed(int seq) {
+    var out = false;
+    for (final e in _events.values) {
+      if (e.kind != 'approve' || (e.meta['plan_seq'] as num?)?.toInt() != seq) {
+        continue;
+      }
+      if (e.meta['mode'] == 'dismissed') out = true;
+      if (e.meta['mode'] == 'adopt' && e.meta['approved'] == true) out = false;
+    }
+    return out;
   }
 
   /// Stop only makes sense while something runs or the pipeline is moving.
@@ -786,6 +806,9 @@ class _GroupScreenState extends State<GroupScreen> {
       case 'plan':
         final awaiting = group.phase == 'awaiting_approval' && isLatestPlan;
         final mode = _approvalMode(e.seq);
+        final dismissed = !awaiting && mode == null && _dismissed(e.seq);
+        final canAdoptLater =
+            dismissed && (group.phase == 'idle' || group.phase == 'discuss');
         return _Card(
           key: Key('plan-card-${e.seq}'),
           icon: Icons.assignment_outlined,
@@ -793,13 +816,23 @@ class _GroupScreenState extends State<GroupScreen> {
               ? '${S.of(c, 'grpPlanCard')} · ${e.meta['title']}'
               : S.of(c, 'grpPlanCard'),
           accent: Theme.of(c).colorScheme.primary,
-          badge: mode == 'adopt'
+          badge: dismissed
+              ? S.of(c, 'grpDismissed')
+              : mode == 'adopt'
               ? S.of(c, 'grpAdopted')
               : (mode != null || (e.seq == group.approvedPlanSeq && e.seq > 0))
               ? S.of(c, 'grpApproved')
               : null,
-          body: e.body,
-          actions: awaiting
+          body: cleanPlanBody(e.body),
+          actions: canAdoptLater
+              ? [
+                  OutlinedButton(
+                    key: const Key('plan-adopt'),
+                    onPressed: () => _approve(e, mode: 'adopt'),
+                    child: Text(S.of(c, 'grpAdopt')),
+                  ),
+                ]
+              : awaiting
               ? [
                   OutlinedButton(
                     key: const Key('plan-adopt'),
@@ -827,7 +860,9 @@ class _GroupScreenState extends State<GroupScreen> {
       case 'approve':
         return _Pill(
           key: Key('approve-${e.seq}'),
-          text: e.meta['mode'] == 'adopt'
+          text: e.meta['mode'] == 'dismissed'
+              ? S.of(c, 'grpDismissed')
+              : e.meta['mode'] == 'adopt'
               ? S.of(c, 'grpAdopted')
               : S.of(c, 'grpApproved'),
           strong: true,
@@ -1114,6 +1149,36 @@ class _Card extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Agents often repeat the title and a "Steps:" label inside the plan block;
+/// the card header already shows the title, so drop those leading lines.
+String cleanPlanBody(String body) {
+  final lines = body.split('\n');
+  var i = 0;
+  while (i < lines.length && lines[i].trim().isEmpty) {
+    i++;
+  }
+  if (i >= lines.length ||
+      !RegExp(
+        r'^(标题|title)\s*[:：]',
+        caseSensitive: false,
+      ).hasMatch(lines[i].trim())) {
+    return body;
+  }
+  i++;
+  var j = i;
+  while (j < lines.length && lines[j].trim().isEmpty) {
+    j++;
+  }
+  if (j < lines.length &&
+      RegExp(
+        r'^(步骤|steps)\s*[:：]\s*$',
+        caseSensitive: false,
+      ).hasMatch(lines[j].trim())) {
+    i = j + 1;
+  }
+  return lines.skip(i).join('\n').trimLeft();
 }
 
 class _Markdown extends StatelessWidget {

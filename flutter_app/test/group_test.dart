@@ -180,6 +180,7 @@ Future<void> dispose(WidgetTester tester) async {
 }
 
 void main() {
+  main2();
   group('models', () {
     test('Group parses members, settings and flags', () {
       final g = Group.fromJson(groupJson(needsYou: true, unread: 3));
@@ -791,5 +792,117 @@ void main() {
     expect(members.firstWhere((m) => m['role'] == 'host')['name'], 'claude');
     expect(find.byKey(const Key('host-codex')), findsNothing);
     expect(result?.id, 'g1');
+  });
+}
+
+void main2() {
+  testWidgets('plan card drops the repeated title and steps label', (
+    tester,
+  ) async {
+    final fake = Fake([
+      ev(
+        2,
+        'plan',
+        body: '标题：Login flow\n步骤：\n1. build form\n2. wire api',
+        meta: {'title': 'Login flow'},
+      ),
+    ], phase: 'awaiting_approval');
+    await pumpGroup(tester, fake);
+    expect(find.text('Plan · Login flow'), findsOneWidget);
+    expect(find.textContaining('标题'), findsNothing);
+    expect(find.textContaining('步骤'), findsNothing);
+    expect(find.textContaining('build form'), findsOneWidget);
+    await dispose(tester);
+  });
+
+  test('cleanPlanBody only strips leading title and bare steps label', () {
+    expect(cleanPlanBody('Title: X\nSteps:\n1. a'), '1. a');
+    expect(cleanPlanBody('标题: X\n\n步骤：\n- a'), '- a');
+    expect(cleanPlanBody('标题：X\n1. a\n步骤：'), '1. a\n步骤：');
+    expect(cleanPlanBody('1. a\n标题：X'), '1. a\n标题：X');
+  });
+
+  testWidgets('dismissed plan: labeled, adopt only, then adopted', (
+    tester,
+  ) async {
+    final dismissed = Fake([
+      ev(2, 'plan', body: 'p'),
+      ev(
+        3,
+        'approve',
+        sender: 'user',
+        meta: {'approved': false, 'plan_seq': 2, 'mode': 'dismissed'},
+      ),
+    ], phase: 'discuss');
+    await pumpGroup(tester, dismissed);
+    expect(find.text('Set aside'), findsNWidgets(2)); // badge and pill
+    expect(find.byKey(const Key('plan-adopt')), findsOneWidget);
+    expect(find.byKey(const Key('plan-approve')), findsNothing);
+    expect(find.byKey(const Key('plan-edit')), findsNothing);
+    await tester.tap(find.byKey(const Key('plan-adopt')));
+    await tester.pump();
+    expect(dismissed.posts['/api/groups/g1/approve'], {
+      'plan_seq': 2,
+      'mode': 'adopt',
+    });
+    await dispose(tester);
+    final adopted = Fake([
+      ev(2, 'plan', body: 'p'),
+      ev(
+        3,
+        'approve',
+        sender: 'user',
+        meta: {'approved': false, 'plan_seq': 2, 'mode': 'dismissed'},
+      ),
+      ev(
+        4,
+        'approve',
+        sender: 'user',
+        meta: {'approved': true, 'plan_seq': 2, 'mode': 'adopt'},
+      ),
+    ], phase: 'idle');
+    await pumpGroup(tester, adopted);
+    expect(find.text('Set aside'), findsOneWidget); // the old pill only
+    expect(find.text('Adopted'), findsNWidgets(2));
+    expect(find.byKey(const Key('plan-adopt')), findsNothing);
+    await dispose(tester);
+    final busy = Fake([
+      ev(2, 'plan', body: 'p'),
+      ev(
+        3,
+        'approve',
+        sender: 'user',
+        meta: {'approved': false, 'plan_seq': 2, 'mode': 'dismissed'},
+      ),
+    ], phase: 'execute');
+    await pumpGroup(tester, busy);
+    expect(find.byKey(const Key('plan-adopt')), findsNothing);
+    await dispose(tester);
+  });
+
+  testWidgets('first open lands at the bottom with a tall plan card', (
+    tester,
+  ) async {
+    final steps = List.generate(
+      40,
+      (i) => '${i + 1}. step number $i',
+    ).join('\n');
+    final fake = Fake([
+      for (var i = 1; i <= 12; i++)
+        ev(i, 'msg', sender: i.isEven ? 'claude' : 'user', body: 'chatter $i'),
+      ev(20, 'plan', body: '标题：T\n步骤：\n$steps', meta: {'title': 'T'}),
+    ], phase: 'awaiting_approval');
+    await pumpGroup(tester, fake);
+    final view = tester.view.physicalSize;
+    for (final k in [
+      'plan-adopt',
+      'plan-approve',
+      'plan-edit',
+      'plan-reject',
+    ]) {
+      final r = tester.getRect(find.byKey(Key(k)));
+      expect(r.bottom <= view.height && r.top >= 0, isTrue, reason: k);
+    }
+    await dispose(tester);
   });
 }

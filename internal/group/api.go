@@ -492,6 +492,15 @@ func (s *Scheduler) Send(id, text, requestID string) (ev *store.GroupEvent, dupl
 	if requestID != "" {
 		meta["request_id"] = requestID
 	}
+	if c.g.Phase == PhaseAwaitingApproval {
+		// A new message sets the pending plan aside: it stays in history as
+		// dismissed (adoptable later) and the message opens the next round.
+		if plan := s.d.Store.GroupLatestPlan(id); plan != nil {
+			s.post(c, "approve", "user", "", 0, 0, 0, "", "",
+				map[string]any{"approved": false, "plan_seq": plan.Seq, "mode": "dismissed"})
+		}
+		s.setPhase(c, PhaseIdle)
+	}
 	if c.g.Phase == PhaseIdle {
 		s.startRound(c, text)
 	}
@@ -563,8 +572,14 @@ func (s *Scheduler) Approve(id string, req ApproveReq) (*GroupView, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !req.Reject && strings.TrimSpace(req.Mode) == "adopt" && c.g.Phase != PhaseAwaitingApproval {
+		return s.adoptDismissed(c, id, req.PlanSeq)
+	}
 	if c.g.Phase != PhaseAwaitingApproval {
 		return nil, errf(409, "群现在不在待批准阶段")
+	}
+	if !req.Reject && s.planDismissed(id, req.PlanSeq) != "" {
+		return nil, errf(409, "该方案已被略过，只能采纳")
 	}
 	plan := s.d.Store.GroupLatestPlan(id)
 	if plan == nil {
@@ -613,6 +628,51 @@ func (s *Scheduler) Approve(id string, req ApproveReq) (*GroupView, error) {
 	c.st.Retry = map[string]int{}
 	s.setPhase(c, PhaseExecute)
 	s.deliver(c, dspec{Target: c.g.Host, Sender: "user", Root: ev.Seq, Hop: 1, Purpose: "dispatch"})
+	s.save(c)
+	return s.viewOf(id)
+}
+
+// planDismissed reports the state of a plan that was set aside: "dismissed",
+// "adopted" (set aside, then adopted later) or "" (never set aside).
+func (s *Scheduler) planDismissed(id string, planSeq int64) string {
+	evs, _ := s.d.Store.GroupEventsOfKind(id, "approve")
+	state := ""
+	for _, e := range evs {
+		m := metaMap(e.Meta)
+		if n, _ := m["plan_seq"].(float64); int64(n) != planSeq {
+			continue
+		}
+		switch mstr(m, "mode") {
+		case "dismissed":
+			state = "dismissed"
+		case "adopt":
+			if state == "dismissed" {
+				state = "adopted"
+			}
+		}
+	}
+	return state
+}
+
+// adoptDismissed records the adoption of a plan that was set aside earlier.
+// It changes neither the phase nor the round; only idle and discuss allow it.
+func (s *Scheduler) adoptDismissed(c *gctx, id string, planSeq int64) (*GroupView, error) {
+	if c.g.Phase != PhaseIdle && c.g.Phase != PhaseDiscuss {
+		return nil, errf(409, "群现在不在待批准阶段")
+	}
+	switch s.planDismissed(id, planSeq) {
+	case "":
+		return nil, errf(409, "群现在不在待批准阶段")
+	case "adopted":
+		return nil, errf(409, "该方案已经采纳过了")
+	}
+	plan, err := s.d.Store.GetGroupEvent(planSeq)
+	if err != nil || plan == nil || plan.GroupID != id || plan.Kind != "plan" {
+		return nil, errf(409, "没有这个方案")
+	}
+	ev := s.post(c, "approve", "user", "", 0, 0, 0, "", plan.Body,
+		map[string]any{"approved": true, "plan_seq": plan.Seq, "edited": false, "mode": "adopt"})
+	_ = s.d.Store.SetGroupEventRoot(ev.Seq, ev.Seq)
 	s.save(c)
 	return s.viewOf(id)
 }

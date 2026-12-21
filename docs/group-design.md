@@ -229,7 +229,7 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 | GET `/api/groups/{id}/stream` | SSE：群事件 + 成员状态 |
 | POST `/api/groups/{id}/messages` | 用户发言 `{text,request_id}` |
 | POST `/api/groups/{id}/plan` | 让主 Agent 现在出方案（接口保留，App 不再使用：用户直接用文字向主 Agent 要） |
-| POST `/api/groups/{id}/approve` | `{plan_seq, mode?:"execute"(默认)\|"adopt", edited_text?}`：`adopt` 采纳方案，本轮就此结束（回 `idle`，不派活、不建 worktree）；`execute` 批准并执行。`{reject:true,note}` 打回 |
+| POST `/api/groups/{id}/approve` | `{plan_seq, mode?:"execute"(默认)\|"adopt", edited_text?}`：`adopt` 采纳方案，本轮就此结束（回 `idle`，不派活、不建 worktree）；`execute` 批准并执行。`{reject:true,note}` 打回。方案被略过后（见下）仍可 `{plan_seq,mode:"adopt"}` 采纳，仅 `idle`/`discuss` 阶段可用，不改阶段和轮次；对被略过的方案 `execute` 一律 409 |
 | POST `/api/groups/{id}/continue` | 达到上限后继续 |
 | POST `/api/groups/{id}/stop`、`/resume` | 停止 / 恢复 |
 | POST `/api/groups/{id}/merge` | 把所有待合并分支（含前几轮的）交给主 Agent 合并；执行、审查、暂停时 409 |
@@ -279,5 +279,6 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 - **会话**：成员的群会话跨轮保留（有记忆，规则只在第一次交代）；执行会话和 worktree 每轮新建，名字带轮次：`.rymesh/worktrees/<群id>/r<轮次>-<名>`，分支 `rymesh/<群id>/r<轮次>-<名>`。
 - **待合并分支**：上一轮没合并的分支不挡新一轮。群记录跨轮累积的待合并分支，群 JSON 的 `pending_branches` 列出它们；新一轮开始时若还有，发系统事件 `pending_branches`："上一轮还有 N 个分支没合并，新一轮基于当前分支开始"。`/merge` 一次合并全部。
 - **执行/审查中的用户消息**是本轮内的插话（照旧交给被点名的成员或主 Agent），不开新轮；想改方向先点停止。
+- **略过方案**：群处于 `awaiting_approval` 时用户又发了消息，视为把待批方案放到一边：先写一条 `approve` 事件 `{approved:false, mode:"dismissed", plan_seq}`，阶段回 `idle`，然后这条消息按 `idle` 时的流程开下一轮（`round_started`、投递给主 Agent）。讨论/执行/评审阶段的消息不受影响，仍是轮内插话。被略过的方案卡片留在历史里，标「已略过」，只保留一个「采纳」按钮：群在 `idle`/`discuss` 时可点，写一条 `approve` `{approved:true, mode:"adopt", plan_seq}`，标「已采纳」，不改阶段/轮次；不提供执行，后端对其 `execute` 回 409。
 - **采纳 vs 执行**：方案卡片上，采纳 = 本轮到此结束（`approve` 事件 `mode:"adopt"`，回 `idle`，不派活、不建 worktree）；批准并执行 = 原流程。主 Agent 写方案时不预设是代码活：不需要动手时，步骤处写"结论 + 理由 + 仍有分歧之处"。
 - `progress {done,total}`：本轮执行任务里已交活的数量 / 总数，供状态行显示"执行中 x/y"。

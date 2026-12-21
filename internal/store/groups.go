@@ -555,3 +555,9 @@ func (s *Store) GroupLatestPlan(groupID string) *GroupEvent {
 	}
 	return e
 }
+
+// GroupEventsOfKind lists a group's events of one kind, oldest first.
+func (s *Store) GroupEventsOfKind(groupID, kind string) ([]*GroupEvent, error) {
+	return s.queryGroupEvents(`SELECT `+groupEventCols+` FROM group_events
+		WHERE group_id=? AND kind=? ORDER BY seq`, groupID, kind)
+}

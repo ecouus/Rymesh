@@ -1,6 +1,7 @@
 package group
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,5 +207,100 @@ func TestLegacyDoneReadsAsIdle(t *testing.T) {
 	}
 	if v, _ := w.s.View(g.ID); v.Phase != PhaseDiscuss || v.Round != 1 {
 		t.Fatalf("view = %+v", v)
+	}
+}
+
+// A message while a plan waits sets the plan aside and opens the next round;
+// the dismissed plan can be adopted later but never executed.
+func TestMessageDismissesPendingPlan(t *testing.T) {
+	w := newWorld(t)
+	w.initGit()
+	g := w.newGroup(twoMembers()...)
+	w.script = func(w *world, m, p string, _ *store.Task) string {
+		if isPlanReq(p) {
+			return planReply
+		}
+		return "quiet"
+	}
+	if _, _, err := w.s.Send(g.ID, "讨论一下", ""); err != nil {
+		t.Fatal(err)
+	}
+	w.run(g.ID)
+	plan := w.st.GroupLatestPlan(g.ID)
+	if v, _ := w.s.View(g.ID); v.Phase != PhaseAwaitingApproval || v.Round != 1 {
+		t.Fatalf("view = %+v", v)
+	}
+	ev, _, err := w.s.Send(g.ID, "换个思路", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := w.s.View(g.ID)
+	if v.Round != 2 || v.Phase != PhaseDiscuss || v.NeedsYou {
+		t.Fatalf("view = %+v", v)
+	}
+	evs := w.events(g.ID)
+	ap := kinds(evs, "approve")
+	if len(ap) != 1 || mstr(metaMap(ap[0].Meta), "mode") != "dismissed" || ap[0].Seq > ev.Seq {
+		t.Fatalf("approve = %+v", ap)
+	}
+	if rs := roundStarted(evs); len(rs) != 2 || rs[1].Seq < ap[0].Seq {
+		t.Fatalf("round_started = %+v", rs)
+	}
+	delivered := false
+	for _, d := range kinds(evs, "deliver") {
+		if d.Root == ev.Seq {
+			delivered = true
+		}
+	}
+	if !delivered {
+		t.Fatal("message not delivered")
+	}
+	w.run(g.ID) // the new round may produce its own plan; settle first
+	// Back to a known idle state for the adopt checks.
+	if v, _ := w.s.View(g.ID); v.Phase == PhaseAwaitingApproval {
+		if _, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: w.st.GroupLatestPlan(g.ID).Seq, Mode: "adopt"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := w.s.View(g.ID)
+	if _, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: plan.Seq, Mode: "adopt"}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := w.s.View(g.ID)
+	if after.Phase != before.Phase || after.Round != before.Round {
+		t.Fatalf("adopt changed state: %+v -> %+v", before, after)
+	}
+	last := kinds(w.events(g.ID), "approve")
+	m := metaMap(last[len(last)-1].Meta)
+	if mstr(m, "mode") != "adopt" || m["approved"] != true {
+		t.Fatalf("meta = %+v", m)
+	}
+	if _, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: plan.Seq, Mode: "adopt"}); err == nil {
+		t.Fatal("second adopt must be refused")
+	}
+	if _, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: plan.Seq, Mode: "execute"}); err == nil {
+		t.Fatal("execute on a dismissed plan must be refused")
+	}
+}
+
+func TestExecuteDismissedPlanIs409(t *testing.T) {
+	w := newWorld(t)
+	g := w.newGroup(twoMembers()...)
+	w.script = func(w *world, m, p string, _ *store.Task) string {
+		if isPlanReq(p) {
+			return planReply
+		}
+		return "quiet"
+	}
+	_, _, _ = w.s.Send(g.ID, "讨论一下", "")
+	w.run(g.ID)
+	plan := w.st.GroupLatestPlan(g.ID)
+	_, _, _ = w.s.Send(g.ID, "换个思路", "")
+	// The new round may be back at awaiting_approval with a newer plan.
+	w.run(g.ID)
+	_, err := w.s.Approve(g.ID, ApproveReq{PlanSeq: plan.Seq, Mode: "execute"})
+	var ge *Error
+	if err == nil || !errors.As(err, &ge) || ge.Code != 409 {
+		t.Fatalf("err = %v", err)
 	}
 }

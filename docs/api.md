@@ -125,3 +125,35 @@ These routes support the other console features. Exact handler-specific request/
 - Deployment streams event names progress, failed and done with JSON data. Progress text can occur repeatedly. failed and done are terminal outcomes. A precondition failure such as an unpinned SSH device can arrive as an SSE failed event with HTTP 200. An unknown device returns a JSON 404 before streaming.
 - SSH key import accepts a server-side path directly under the console account’s ~/.ssh, plus the passphrase and optional display name. Protected keys require the correct passphrase. Key list entries and mutation responses never include private key material. After successful import the vault can replace devices’ original file references with the imported key ID.
 - vault export warnings are an array of messages (or null). Warnings can identify protected file keys that need importing first, ssh-agent devices that need a different key on the receiver, and unreadable stored passwords. A successful QR export returns SVG containing a QR code whose decoded text begins with RYMESH1:. Import accepts that decoded text in qr, or the raw JSON file bytes decoded as UTF-8 in bundle. code is the pairing or file decryption code. Import success returns integer added, updated and keys counts. Invalid input or a decryption failure returns a JSON error.
+
+## Group collaboration routes
+
+Design: `docs/group-design.md`. A group belongs to one node; members are Agents on that node. Every member turn is an ordinary task run by the node's official CLI (the console only stores messages and hands text to the CLI). All routes need a session and, for mutations, CSRF; through a hub they are reached as `/n/{device-id}/api/groups/...` like every other node route. `GET /api/bootstrap` also returns `groups: Group[]`.
+
+Objects:
+
+- `Group` `{id,title,cwd,phase,host,settings,members:Member[],approved_plan_seq,last_seq,needs_you,unread,created_at,updated_at}`. `phase` is `discuss | awaiting_approval | execute | review | done | paused`. `settings` is `{max_hops,max_replies,max_continue,max_parallel,max_depth,max_rework,block_retry,profile}`; defaults 3, 10, 5, 3, 2, 2, 2; `profile` (may be empty) is the permission profile used for execution turns, discussion turns are always read-only. `needs_you` is set by `@user`, a pending plan, a limit stop, a failure or a finished group, and cleared by the user's next action. `unread` counts other people's visible events since the user last opened or streamed the group.
+- `Member` `{name,agent,session_id,role:"host"|"member",settings:{model,effort},state:"idle"|"queued"|"running"|"approval"|"failed"}`. `session_id` is the member's hidden group conversation (`source=group`); open it with the normal session routes.
+- `GroupEvent` `{seq,group_id,kind,root,sender,target,hop,depth,task_id,body,meta,ts}`. `kind` is `msg | deliver | phase | plan | approve | assign | report | review | system`. `meta` is an object: msg quiet `{quiet:true}` (a hidden reply), msg from the user `{request_id}`; deliver/assign `{purpose,...}`; plan `{title}`; approve `{approved,plan_seq,edited?,note?}`; phase `{from,to}`; assign `{name,worktree_path,branch,exec_session_id}`; report `{diff_stat,name}`; review `{verdict:"pass"|"rework",to,note}`; system `{code,needs_you}` (`limit` also has `can_continue`, `done` has `branches`).
+
+| Method and path | Request | Response |
+|---|---|---|
+| GET `/api/groups` | none | `{groups:Group[]}` |
+| POST `/api/groups` | `{title,cwd,members:[{name?,agent,model?,effort?,role?}],settings?}`. Names default to the agent name (`codex`, `codex2`, ...); the first member is the host unless one has `role:"host"`. | 201 `{group}`; 400 on bad names, unavailable Agent or disallowed `cwd` |
+| GET `/api/groups/{id}` | none | `{group}` |
+| PATCH `/api/groups/{id}` | `{title?,settings?,add_members?,remove_members?}` (settings are partial) | `{group}`; 409 when removing the host or a member that is still working |
+| DELETE `/api/groups/{id}` | none | `{ok:true}`. Cancels its tasks, force-removes its worktrees and branches, trashes member sessions. |
+| GET `/api/groups/{id}/events` | `limit` (default 200, max 500) and one of `after={seq}`, `before={seq}`, or neither (newest page) | `{events:GroupEvent[],has_more}` oldest first. Opening a group without `after`/`before` marks it read. |
+| GET `/api/groups/{id}/stream?after={seq}` | `after` or `Last-Event-ID`; neither starts at the latest event | SSE: `hello {group_id,last_seq}`; `message` GroupEvent with SSE `id: {seq}`; `group {group}` whenever the group or a member's state changes (sent once right after `hello`); `error {error}`; `: ping` comment heartbeat |
+| POST `/api/groups/{id}/messages` | `{text,request_id}` | 202 `{event}`; a repeated `request_id` returns 200 with the same event. A message goes to whoever it `@`names (`@all` = everyone), else to the host. A paused group only records it. |
+| POST `/api/groups/{id}/plan` | `{}` | `{ok:true}`. Asks the host for a `rymesh-plan` now (phase discuss or awaiting_approval). |
+| POST `/api/groups/{id}/approve` | `{plan_seq,edited_text?}` approves (409 unless `plan_seq` is the newest plan); `{reject:true,note}` sends the plan back | `{group}`. Only this route can approve; text written by an Agent never does. |
+| POST `/api/groups/{id}/continue` | `{}` | `{group}`. Lets a round that hit its hop/reply limit run on (409 past `max_continue`). |
+| POST `/api/groups/{id}/stop` | `{}` | `{group}`. Cancels every running and queued task of the group and pauses it. |
+| POST `/api/groups/{id}/resume` | `{}` | `{group}`. Leaves `paused` and re-runs cut-off or failed turns. Also retries failed turns of an unpaused group. |
+| POST `/api/groups/{id}/merge` | `{}` | `{group}`. Phase `done` only: hands the finished branches to the host as an ordinary task. Merged worktrees and branches are removed afterwards. |
+| GET `/api/groups/{id}/export` | none | `application/x-ndjson`, one GroupEvent per line |
+
+Errors are `{error}` with 400 invalid input, 404 unknown group, 409 wrong phase or limit, 413 oversized text.
+
+Execution worktrees: with two or more execution tasks running at once each gets its own git worktree at `<group cwd>/.rymesh/worktrees/<group id>/<name>` on branch `rymesh/<group id>/<name>` (created from the group directory's HEAD; `.rymesh/` is appended to `.git/info/exclude`). `worktree: same` is only honored for a single executor. Outside a git repository executors run one at a time and a `system` event (`code: "no_git"`) says so. Merging is never automatic.

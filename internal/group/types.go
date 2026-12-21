@@ -53,8 +53,8 @@ func (s *Settings) clamp() {
 	c(&s.MaxHops, 1, 20)
 	c(&s.MaxReplies, 1, 100)
 	c(&s.MaxContinue, 0, 50)
-	c(&s.MaxParallel, 1, 10)
-	c(&s.MaxDepth, 1, 5)
+	c(&s.MaxParallel, 1, 8)
+	c(&s.MaxDepth, 1, 3)
 	c(&s.MaxRework, 0, 10)
 	c(&s.BlockRetry, 0, 10)
 }
@@ -69,6 +69,30 @@ type SettingsPatch struct {
 	MaxRework   *int    `json:"max_rework"`
 	BlockRetry  *int    `json:"block_retry"`
 	Profile     *string `json:"profile"`
+}
+
+// validate rejects out-of-range values (apply would silently clamp them).
+func (p *SettingsPatch) validate() error {
+	if p == nil {
+		return nil
+	}
+	chk := func(name string, v *int, lo, hi int) error {
+		if v != nil && (*v < lo || *v > hi) {
+			return errf(400, "%s 必须在 %d 到 %d 之间", name, lo, hi)
+		}
+		return nil
+	}
+	for _, e := range []error{
+		chk("max_hops", p.MaxHops, 1, 20), chk("max_replies", p.MaxReplies, 1, 100),
+		chk("max_continue", p.MaxContinue, 0, 50), chk("max_parallel", p.MaxParallel, 1, 8),
+		chk("max_depth", p.MaxDepth, 1, 3), chk("max_rework", p.MaxRework, 0, 10),
+		chk("block_retry", p.BlockRetry, 0, 10),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 func (p *SettingsPatch) apply(s *Settings) {

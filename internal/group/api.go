@@ -30,6 +30,9 @@ type PatchReq struct {
 	Settings      *SettingsPatch `json:"settings"`
 	AddMembers    []MemberReq    `json:"add_members"`
 	RemoveMembers []string       `json:"remove_members"`
+	Host          *string        `json:"host"`
+	// MemberSettings sets the model and effort of existing members.
+	MemberSettings map[string]MemberSettings `json:"member_settings"`
 }
 
 var memberNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
@@ -157,15 +160,86 @@ func (s *Scheduler) Patch(id string, req PatchReq) (*GroupView, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Validate everything before changing anything.
+	if err := req.Settings.validate(); err != nil {
+		return nil, err
+	}
+	if req.Settings != nil && req.Settings.Profile != nil && *req.Settings.Profile != "" {
+		ok := false
+		for _, m := range c.mem {
+			if s.d.ValidProfile(m.Agent, *req.Settings.Profile) {
+				ok = true
+			}
+		}
+		for _, a := range req.AddMembers {
+			if s.d.ValidProfile(strings.ToLower(a.Agent), *req.Settings.Profile) {
+				ok = true
+			}
+		}
+		if !ok {
+			return nil, errf(400, "未知执行配置: %s", *req.Settings.Profile)
+		}
+	}
+	newHost := ""
+	if req.Host != nil {
+		newHost = strings.ToLower(strings.TrimSpace(*req.Host))
+		if newHost != "" && newHost != c.g.Host {
+			if c.member(newHost) == nil {
+				return nil, errf(404, "没有这个成员: %s", newHost)
+			}
+			// The host dispatches and reviews the running execution: handing
+			// that over mid-way would leave the plan and the reviews split.
+			ph := c.g.Phase
+			if ph == PhasePaused {
+				ph = c.st.PrevPhase
+			}
+			if ph == PhaseExecute || ph == PhaseReview {
+				return nil, errf(409, "执行或评审阶段不能更换主 Agent，等这一轮结束后再换")
+			}
+		} else {
+			newHost = ""
+		}
+	}
+	for name := range req.MemberSettings {
+		if c.member(strings.ToLower(name)) == nil {
+			return nil, errf(404, "没有这个成员: %s", name)
+		}
+	}
 	if req.Title != nil {
 		if t := store.TruncateTitle(*req.Title, 80); t != "" {
 			c.g.Title = t
 		}
 	}
 	if req.Settings != nil {
+		before := c.set
 		req.Settings.apply(&c.set)
 		sb, _ := json.Marshal(c.set)
 		c.g.Settings = string(sb)
+		if c.set != before {
+			s.system(c, "settings_changed", "群设置已更新", false, "", nil)
+		}
+	}
+	if newHost != "" {
+		if old := c.member(c.g.Host); old != nil {
+			old.Role = "member"
+			_ = s.d.Store.SetGroupMemberRole(id, old.Name, "member")
+		}
+		nm := c.member(newHost)
+		nm.Role = "host"
+		_ = s.d.Store.SetGroupMemberRole(id, newHost, "host")
+		c.g.Host = newHost
+		s.system(c, "host_changed", fmt.Sprintf("主 Agent 已改为 %s", newHost), false, "", map[string]any{"host": newHost})
+	}
+	for name, ms := range req.MemberSettings {
+		m := c.member(strings.ToLower(name))
+		if parseMemberSettings(m.Settings) == ms {
+			continue
+		}
+		mb, _ := json.Marshal(ms)
+		m.Settings = string(mb)
+		_ = s.d.Store.SetGroupMemberSettings(id, m.Name, m.Settings)
+		s.syncMemberSessions(c, m)
+		s.system(c, "settings_changed", fmt.Sprintf("%s 的模型设置已更新", m.Name), false, "", map[string]any{"member": m.Name})
 	}
 	for _, name := range req.RemoveMembers {
 		name = strings.ToLower(name)
@@ -225,6 +299,25 @@ func (s *Scheduler) Patch(id string, req PatchReq) (*GroupView, error) {
 	}
 	s.save(c)
 	return s.viewOf(id)
+}
+
+// syncMemberSessions copies a member's model/effort to its group session and
+// to the execution sessions of its tasks (the normal per-conversation
+// settings the launcher reads on every task).
+func (s *Scheduler) syncMemberSessions(c *gctx, m *store.GroupMember) {
+	ms := parseMemberSettings(m.Settings)
+	apply := func(sid string) {
+		if sid == "" {
+			return
+		}
+		_, _ = s.d.Store.UpdateSessionSettings(sid, func(x *store.SessionSettings) { x.Model, x.Effort = ms.Model, ms.Effort })
+	}
+	apply(m.SessionID)
+	for _, t := range c.st.Tasks {
+		if t.Member == m.Name {
+			apply(t.ExecSession)
+		}
+	}
 }
 
 func (s *Scheduler) Delete(id string) error {

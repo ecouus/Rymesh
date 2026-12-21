@@ -224,7 +224,7 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 |---|---|
 | GET `/api/groups` | 群列表（标题、阶段、成员、未读、需要你） |
 | POST `/api/groups` | 建群 `{title,cwd,members:[{name,agent,model,effort,role}],settings}` |
-| GET/PATCH/DELETE `/api/groups/{id}` | 详情 / 改名、改设置、加减成员 / 删除（成员会话进回收站） |
+| GET/PATCH/DELETE `/api/groups/{id}` | 详情 / 改名、改上限、加减成员、换主 Agent（`host`）、改成员模型（`member_settings`）/ 删除（成员会话进回收站）。上限越界返回 400；执行、审查阶段（含从这两个阶段暂停）不能换主 Agent（409）。换主 Agent、改设置、改模型各发一条系统事件（`host_changed`、`settings_changed`）。模型写进成员的群会话和执行会话的会话设置，下一次交给它的任务就按新模型跑，已在跑的不受影响 |
 | GET `/api/groups/{id}/events` | 分页，参数同会话事件（`after`/`before`/`limit`） |
 | GET `/api/groups/{id}/stream` | SSE：群事件 + 成员状态 |
 | POST `/api/groups/{id}/messages` | 用户发言 `{text,request_id}` |
@@ -239,10 +239,12 @@ Agent 写出的"已批准"之类文字一律不算。批准后写 `approve` 事�
 
 ## 11. App 界面
 
-- 首页对话列表上方加"群"分区；新建群：选服务器 → 选目录 → 勾选成员（同一种 Agent 可以加多个，自动命名 `codex2`）→ 选主 Agent。
+- 首页对话列表上方加"群"分区（前台可见时每 6 秒刷新）；新建群只要：选目录 → 勾选 Agent（同一种 Agent 可以加多个，自动命名 `codex2`）→ 可选标题；第一个勾选的是主 Agent。
 - 群聊页：一条时间线，成员回复带头像和颜色；@ 交接显示为小标签 "claude → codex · 2/3"；
   阶段条在顶部（讨论 / 待批准 / 执行 / 审查 / 完成）；方案、派活、审查结论渲染成卡片。
 - 输入框可以点成员头像插入 @；成员条显示每个人的状态（空闲、思考中、等审批），点头像进入它的完整对话。
+- 群设置页（群聊页顶栏图标进入）：每个成员的模型和推理强度（与普通对话同一套列表）、加减成员、换主 Agent、各项上限和执行权限档；保存走 PATCH。
+- 群聊时间线先载入最新 100 条，滑到顶再用 `before` 向前翻页。
 - 办公室页：群里正在干活的成员显示为"在工位上"，主 Agent 坐老板位。
 
 ## 12. 测试

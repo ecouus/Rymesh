@@ -277,6 +277,12 @@ func (s *Scheduler) launch(c *gctx, ev *store.GroupEvent) error {
 			profile = s.execProfile(c, m.Agent)
 		}
 	}
+	// The launcher reads model/effort from the session settings: keep them
+	// equal to the member's current choice.
+	ms := parseMemberSettings(m.Settings)
+	if cur := s.d.Store.GetSessionSettings(sessionID); cur.Model != ms.Model || cur.Effort != ms.Effort {
+		_, _ = s.d.Store.UpdateSessionSettings(sessionID, func(x *store.SessionSettings) { x.Model, x.Effort = ms.Model, ms.Effort })
+	}
 	t := &store.Task{SessionID: sessionID, Agent: m.Agent, Cwd: cwd, Prompt: prompt,
 		Status: store.StatusPending, Profile: profile}
 	if err := s.d.Store.CreateTask(t); err != nil {

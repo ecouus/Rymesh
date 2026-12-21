@@ -428,8 +428,8 @@ class _StatsCard extends StatelessWidget {
             label: 'GPU',
             percent: g.percent!,
             value: _pct(g.percent!),
-            top: g.name,
-            sub: [
+            top: [
+              if (g.name.isNotEmpty) g.name,
               if (g.tempC != null) '${g.tempC!.round()}°C',
               if (g.powerW != null) '${g.powerW!.toStringAsFixed(0)} W',
             ].join(' · '),

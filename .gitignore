@@ -29,3 +29,4 @@ HANDOFF.md
 *.iml
 *.swp
 *~
+.claude/

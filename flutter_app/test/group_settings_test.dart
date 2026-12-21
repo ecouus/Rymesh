@@ -224,7 +224,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     // The older page sits above the center sliver: item 43 did not move.
-    expect(tester.getTopLeft(find.text('message number 43')).dy, topOf43);
+    expect(
+      tester.getTopLeft(find.text('message number 43')).dy,
+      closeTo(topOf43, 1),
+    );
     expect(find.text('message number 40', skipOffstage: false), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 200));

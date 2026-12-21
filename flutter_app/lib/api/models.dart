@@ -232,13 +232,14 @@ class Bootstrap {
   );
 }
 
-/// Phases a group moves through, in display order.
+/// Phases a group moves through in a round. `idle` is the resting state
+/// between rounds (older servers said `done`, read as idle).
 const groupPhases = [
   'discuss',
   'awaiting_approval',
   'execute',
   'review',
-  'done',
+  'idle',
 ];
 
 class GroupSettings {
@@ -296,12 +297,18 @@ class GroupMember {
   }
 }
 
+/// Finished / total executor tasks of the current round.
+class GroupProgress {
+  const GroupProgress([this.done = 0, this.total = 0]);
+  final int done, total;
+}
+
 class Group {
   const Group({
     required this.id,
     this.title = '',
     this.cwd = '',
-    this.phase = 'discuss',
+    this.phase = 'idle',
     this.host = '',
     this.settings = const GroupSettings(),
     this.members = const [],
@@ -309,6 +316,9 @@ class Group {
     this.lastSeq = 0,
     this.needsYou = false,
     this.merged = false,
+    this.round = 0,
+    this.pendingBranches = const [],
+    this.progress = const GroupProgress(),
     this.unread = 0,
     this.createdAt = '',
     this.updatedAt = '',
@@ -316,8 +326,10 @@ class Group {
   final String id, title, cwd, phase, host, createdAt, updatedAt;
   final GroupSettings settings;
   final List<GroupMember> members;
-  final int approvedPlanSeq, lastSeq, unread;
+  final int approvedPlanSeq, lastSeq, unread, round;
   final bool needsYou, merged;
+  final List<String> pendingBranches;
+  final GroupProgress progress;
 
   /// Everything a group row shows; equal signatures need no rebuild.
   String get signature => [
@@ -328,6 +340,9 @@ class Group {
     lastSeq,
     needsYou,
     merged,
+    round,
+    pendingBranches.join(','),
+    '${progress.done}/${progress.total}',
     unread,
     updatedAt,
     for (final m in members) '${m.name}:${m.state}:${m.role}',
@@ -338,7 +353,7 @@ class Group {
     id: j['id']?.toString() ?? '',
     title: j['title']?.toString() ?? '',
     cwd: j['cwd']?.toString() ?? '',
-    phase: j['phase']?.toString() ?? 'discuss',
+    phase: _phase(j['phase']),
     host: j['host']?.toString() ?? '',
     settings: GroupSettings.fromJson(
       j['settings'] is Map ? Json.from(j['settings'] as Map) : const {},
@@ -351,10 +366,25 @@ class Group {
     lastSeq: _int(j['last_seq'], 0),
     needsYou: j['needs_you'] == true,
     merged: j['merged'] == true,
+    round: _int(j['round'], 0),
+    pendingBranches: (j['pending_branches'] as List? ?? const [])
+        .map((e) => e.toString())
+        .toList(),
+    progress: j['progress'] is Map
+        ? GroupProgress(
+            _int((j['progress'] as Map)['done'], 0),
+            _int((j['progress'] as Map)['total'], 0),
+          )
+        : const GroupProgress(),
     unread: _int(j['unread'], 0),
     createdAt: j['created_at']?.toString() ?? '',
     updatedAt: j['updated_at']?.toString() ?? '',
   );
+}
+
+String _phase(dynamic v) {
+  final p = v?.toString() ?? 'idle';
+  return p == 'done' ? 'idle' : p;
 }
 
 class GroupEvent {
@@ -371,8 +401,9 @@ class GroupEvent {
     this.body = '',
     this.meta = const {},
     this.ts = '',
+    this.round = 0,
   });
-  final int seq, root, hop, depth;
+  final int seq, root, hop, depth, round;
   final String groupId, kind, sender, target, taskId, body, ts;
   final Json meta;
 
@@ -389,6 +420,7 @@ class GroupEvent {
     body: b,
     meta: meta,
     ts: ts,
+    round: round,
   );
 
   bool get fromUser => sender == 'user';
@@ -410,6 +442,7 @@ class GroupEvent {
     body: j['body']?.toString() ?? '',
     meta: j['meta'] is Map ? Json.from(j['meta'] as Map) : const {},
     ts: j['ts']?.toString() ?? '',
+    round: _int(j['round'], 0),
   );
 }
 

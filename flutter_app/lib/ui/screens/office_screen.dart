@@ -600,7 +600,7 @@ class _OfficeScreenState extends State<OfficeScreen>
   /// Agent names that have a running group member (never throws on odd data).
   static Set<String> _groupWorkingAgents(Bootstrap data) => {
     for (final group in data.groups)
-      if (group.phase != 'paused' && group.phase != 'done')
+      if (group.phase != 'paused' && group.phase != 'idle')
         for (final member in group.members)
           if (member.state == 'running') member.agent,
   };
@@ -1245,7 +1245,7 @@ class _OfficeScreenState extends State<OfficeScreen>
     final groupLeadRunning = [
       for (final group in b?.groups ?? const <Group>[])
         if (group.phase != 'paused' &&
-            group.phase != 'done' &&
+            group.phase != 'idle' &&
             group.member(group.host)?.state == 'running')
           group,
     ].length;

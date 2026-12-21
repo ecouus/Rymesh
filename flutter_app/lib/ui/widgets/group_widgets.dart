@@ -31,7 +31,7 @@ String phaseLabel(BuildContext c, String phase) => switch (phase) {
   'awaiting_approval' => S.of(c, 'grpPhaseAwaiting'),
   'execute' => S.of(c, 'grpPhaseExecute'),
   'review' => S.of(c, 'grpPhaseReview'),
-  'done' => S.of(c, 'grpPhaseDone'),
+  'idle' || 'done' => S.of(c, 'grpPhaseIdle'),
   'paused' => S.of(c, 'grpPhasePaused'),
   _ => phase,
 };
@@ -106,102 +106,132 @@ class MemberAvatar extends StatelessWidget {
   }
 }
 
-/// Discuss / approve / execute / review / done, with the current phase lit.
-class PhaseBar extends StatelessWidget {
-  const PhaseBar({super.key, required this.phase});
-  final String phase;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final paused = phase == 'paused';
-    final current = groupPhases.indexOf(phase);
-    return Padding(
-      key: const Key('group-phase-bar'),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      child: Row(
-        children: [
-          for (var i = 0; i < groupPhases.length; i++) ...[
-            if (i > 0)
-              Expanded(
-                child: Container(
-                  height: 2,
-                  color: i <= current && !paused
-                      ? colors.primary
-                      : colors.outlineVariant,
-                ),
-              ),
-            _PhaseDot(
-              label: phaseLabel(context, groupPhases[i]),
-              active: i == current && !paused,
-              reached: i < current && !paused,
-              dimmed: paused,
-            ),
-          ],
-          if (paused) ...[
-            const SizedBox(width: 8),
-            Container(
-              key: const Key('group-paused-chip'),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: RymeshTheme.warning.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(100),
-              ),
-              child: Text(
-                S.of(context, 'grpPhasePaused'),
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: RymeshTheme.warning,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+/// The one-line status under the group title: text and color.
+class GroupStatus {
+  const GroupStatus(this.text, this.color);
+  final String text;
+  final Color color;
 }
 
-class _PhaseDot extends StatelessWidget {
-  const _PhaseDot({
-    required this.label,
-    required this.active,
-    required this.reached,
-    required this.dimmed,
+GroupStatus groupStatus(BuildContext c, Group g) {
+  final grey = Theme.of(c).colorScheme.onSurfaceVariant;
+  const green = RymeshTheme.success;
+  const orange = RymeshTheme.warning;
+  String round(String key) => g.round > 0
+      ? S.of(c, 'grpStatusRound').replaceFirst('%s', '${g.round}') +
+            S.of(c, key)
+      : S.of(c, key);
+  var text = switch (g.phase) {
+    'discuss' => round('grpStatusDiscuss'),
+    'awaiting_approval' => S.of(c, 'grpStatusAwaiting'),
+    'execute' =>
+      g.progress.total > 0
+          ? '${S.of(c, 'grpStatusExecute')} ${g.progress.done}/${g.progress.total}'
+          : S.of(c, 'grpStatusExecute'),
+    'review' => S.of(c, 'grpStatusReview'),
+    'paused' => S.of(c, 'grpStatusPaused'),
+    _ => S.of(c, 'grpStatusIdle'),
+  };
+  var color = switch (g.phase) {
+    'awaiting_approval' || 'paused' => orange,
+    'discuss' || 'execute' || 'review' => green,
+    _ => grey,
+  };
+  if (g.needsYou && g.phase != 'idle') color = orange;
+  if (g.pendingBranches.isNotEmpty) {
+    text += fmt(c, 'grpStatusPending', g.pendingBranches.length);
+  }
+  return GroupStatus(text, color);
+}
+
+/// Small overlapping member avatars (at most [max], then "+n"); a green dot
+/// marks a member that is working. The whole stack is one tap target.
+class MemberAvatarStack extends StatelessWidget {
+  const MemberAvatarStack({
+    super.key,
+    required this.group,
+    this.onTap,
+    this.max = 4,
   });
-  final String label;
-  final bool active, reached, dimmed;
+  final Group group;
+  final VoidCallback? onTap;
+  final int max;
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final lit = active || reached;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        AnimatedContainer(
-          duration: RymeshTheme.motion,
-          width: active ? 12 : 8,
-          height: active ? 12 : 8,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: lit ? colors.primary : colors.outlineVariant,
+    const size = 22.0;
+    const step = 16.0;
+    final shown = group.members.take(max).toList();
+    final more = group.members.length - shown.length;
+    final width = shown.isEmpty
+        ? 0.0
+        : (shown.length - 1) * step + size + 6 + (more > 0 ? 26 : 0);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: SizedBox(
+          width: width,
+          height: size + 6,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (var i = 0; i < shown.length; i++)
+                Positioned(
+                  left: i * step,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      MemberAvatar(
+                        member: shown[i],
+                        color: memberColor(group, shown[i].name),
+                        size: size,
+                        showState: false,
+                      ),
+                      if (shown[i].busy)
+                        Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: Container(
+                            key: Key('stack-working-${shown[i].name}'),
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(
+                              color: RymeshTheme.success,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: colors.surface,
+                                width: 1.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (more > 0)
+                Positioned(
+                  left: shown.length * step + 4,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: Text(
+                      '+$more',
+                      key: const Key('stack-more'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: active ? FontWeight.w700 : FontWeight.w400,
-            color: dimmed
-                ? colors.onSurfaceVariant.withValues(alpha: 0.6)
-                : active
-                ? colors.primary
-                : colors.onSurfaceVariant,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

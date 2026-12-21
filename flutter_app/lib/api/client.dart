@@ -760,7 +760,7 @@ class RymeshApi {
         : null;
   }
 
-  /// Plain action posts: `plan`, `continue`, `stop`, `resume`, `merge`.
+  /// Plain action posts: `continue`, `stop`, `resume`, `merge`.
   Future<void> groupAction(
     String id,
     String action, {
@@ -773,6 +773,7 @@ class RymeshApi {
     String id,
     int planSeq, {
     String? editedText,
+    String mode = 'execute',
     String node = 'local',
   }) async {
     await _request(
@@ -780,6 +781,7 @@ class RymeshApi {
       '${_g(id)}/approve',
       body: {
         'plan_seq': planSeq,
+        'mode': mode,
         if (editedText != null) 'edited_text': editedText,
       },
       node: node,

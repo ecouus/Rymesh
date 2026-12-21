@@ -11,7 +11,7 @@ import '../widgets/group_widgets.dart';
 import 'chat_screen.dart';
 import 'group_settings_screen.dart';
 
-/// One group: phase bar, member strip, timeline and composer.
+/// One group: timeline and composer, with the status line in the app bar.
 class GroupScreen extends StatefulWidget {
   const GroupScreen({
     super.key,
@@ -274,12 +274,18 @@ class _GroupScreenState extends State<GroupScreen> {
     if (updated != null && mounted) setState(() => group = updated);
   }
 
-  Future<void> _approve(GroupEvent plan) =>
-      _run(() => widget.api.approveGroupPlan(id, plan.seq, node: widget.node));
+  Future<void> _approve(GroupEvent plan, {String mode = 'execute'}) => _run(
+    () => widget.api.approveGroupPlan(
+      id,
+      plan.seq,
+      mode: mode,
+      node: widget.node,
+    ),
+  );
 
   Future<void> _editAndApprove(GroupEvent plan) async {
     final controller = TextEditingController(text: plan.body);
-    final text = await showDialog<String>(
+    final choice = await showDialog<String>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text(S.of(c, 'grpEditPlan')),
@@ -294,20 +300,27 @@ class _GroupScreenState extends State<GroupScreen> {
             onPressed: () => Navigator.pop(c),
             child: Text(S.of(c, 'cancel')),
           ),
+          OutlinedButton(
+            key: const Key('plan-edit-adopt'),
+            onPressed: () => Navigator.pop(c, 'adopt'),
+            child: Text(S.of(c, 'grpAdopt')),
+          ),
           FilledButton(
             key: const Key('plan-edit-submit'),
-            onPressed: () => Navigator.pop(c, controller.text),
+            onPressed: () => Navigator.pop(c, 'execute'),
             child: Text(S.of(c, 'grpApproveEdited')),
           ),
         ],
       ),
     );
-    if (text == null || text.trim().isEmpty) return;
+    final text = controller.text;
+    if (choice == null || text.trim().isEmpty) return;
     await _run(
       () => widget.api.approveGroupPlan(
         id,
         plan.seq,
         editedText: text,
+        mode: choice,
         node: widget.node,
       ),
     );
@@ -402,9 +415,21 @@ class _GroupScreenState extends State<GroupScreen> {
       (_events.values.where((e) => !e.hidden).toList()
         ..sort((a, b) => a.seq.compareTo(b.seq)));
 
+  /// How the user approved plan [seq]: `adopt`, `execute`, or null.
+  String? _approvalMode(int seq) {
+    for (final e in _events.values) {
+      if (e.kind == 'approve' &&
+          e.meta['approved'] == true &&
+          (e.meta['plan_seq'] as num?)?.toInt() == seq) {
+        return e.meta['mode']?.toString() == 'adopt' ? 'adopt' : 'execute';
+      }
+    }
+    return null;
+  }
+
   /// Stop only makes sense while something runs or the pipeline is moving.
   bool get _showStop {
-    if (group.phase == 'done') return false;
+    if (group.phase == 'idle') return false;
     if (group.phase == 'execute' || group.phase == 'review') return true;
     return group.members.any(
       (m) =>
@@ -421,12 +446,48 @@ class _GroupScreenState extends State<GroupScreen> {
         .where((e) => e.kind == 'system' && e.meta['code'] == 'limit')
         .lastOrNull;
     final paused = group.phase == 'paused';
+    final status = groupStatus(context, group);
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          group.title.isEmpty ? S.of(context, 'grpSection') : group.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        titleSpacing: 0,
+        title: Row(
+          children: [
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    group.title.isEmpty
+                        ? S.of(context, 'grpSection')
+                        : group.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  InkWell(
+                    key: const Key('group-status'),
+                    onTap: _showStatusSheet,
+                    child: Text(
+                      status.text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: status.color,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            MemberAvatarStack(
+              key: const Key('group-avatar-stack'),
+              group: group,
+              onTap: _openSettings,
+            ),
+          ],
         ),
         actions: [
           if (paused)
@@ -447,12 +508,6 @@ class _GroupScreenState extends State<GroupScreen> {
               icon: const Icon(Icons.stop_circle_outlined, size: 18),
               label: Text(S.of(context, 'grpStop')),
             ),
-          IconButton(
-            key: const Key('group-settings'),
-            tooltip: S.of(context, 'grpSettings'),
-            icon: const Icon(Icons.tune),
-            onPressed: _openSettings,
-          ),
           PopupMenuButton<String>(
             key: const Key('group-menu'),
             onSelected: (v) {
@@ -466,9 +521,6 @@ class _GroupScreenState extends State<GroupScreen> {
       ),
       body: Column(
         children: [
-          PhaseBar(phase: group.phase),
-          _MemberStrip(group: group, onOpen: _openMember),
-          Divider(height: 1, color: colors.outlineVariant),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -500,8 +552,7 @@ class _GroupScreenState extends State<GroupScreen> {
                   )
                 : _timeline(context, events, latestPlan, latestLimit),
           ),
-          _actionBar(context),
-          _composerArea(context),
+          _composerArea(context, latestLimit),
         ],
       ),
     );
@@ -565,32 +616,13 @@ class _GroupScreenState extends State<GroupScreen> {
     );
   }
 
-  Widget _actionBar(BuildContext context) {
-    final buttons = <Widget>[
-      if (group.phase == 'discuss')
-        OutlinedButton.icon(
-          key: const Key('group-ask-plan'),
-          onPressed: () =>
-              _run(() => widget.api.groupAction(id, 'plan', node: widget.node)),
-          icon: const Icon(Icons.assignment_outlined, size: 18),
-          label: Text(S.of(context, 'grpAskPlan')),
-        ),
-      if (group.phase == 'done' && !group.merged)
-        FilledButton.icon(
-          key: const Key('group-merge'),
-          onPressed: _merge,
-          icon: const Icon(Icons.call_merge, size: 18),
-          label: Text(S.of(context, 'grpMerge')),
-        ),
-    ];
-    if (buttons.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: Row(children: buttons),
-    );
-  }
+  Future<void> _showStatusSheet() => showModalBottomSheet<void>(
+    context: context,
+    builder: (c) => _StatusSheet(group: group),
+  );
 
-  Widget _composerArea(BuildContext context) {
+  /// Contextual actions first (merge, continue), then the @member chips.
+  Widget _composerArea(BuildContext context, GroupEvent? latestLimit) {
     final colors = Theme.of(context).colorScheme;
     final canSend = _composer.text.trim().isNotEmpty && !_sending;
     return SafeArea(
@@ -603,8 +635,45 @@ class _GroupScreenState extends State<GroupScreen> {
             SizedBox(
               height: 36,
               child: ListView(
+                key: const Key('group-action-row'),
                 scrollDirection: Axis.horizontal,
                 children: [
+                  if (group.pendingBranches.isNotEmpty &&
+                      !const {
+                        'execute',
+                        'review',
+                        'paused',
+                      }.contains(group.phase))
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        key: const Key('group-merge'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.call_merge, size: 16),
+                        label: Text(S.of(context, 'grpMerge')),
+                        onPressed: _merge,
+                      ),
+                    ),
+                  if (latestLimit != null &&
+                      latestLimit.meta['can_continue'] == true &&
+                      group.needsYou &&
+                      group.phase != 'paused')
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        key: const Key('group-continue'),
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.play_arrow, size: 16),
+                        label: Text(S.of(context, 'grpContinue')),
+                        onPressed: () => _run(
+                          () => widget.api.groupAction(
+                            id,
+                            'continue',
+                            node: widget.node,
+                          ),
+                        ),
+                      ),
+                    ),
                   for (final m in group.members)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
@@ -716,6 +785,7 @@ class _GroupScreenState extends State<GroupScreen> {
         );
       case 'plan':
         final awaiting = group.phase == 'awaiting_approval' && isLatestPlan;
+        final mode = _approvalMode(e.seq);
         return _Card(
           key: Key('plan-card-${e.seq}'),
           icon: Icons.assignment_outlined,
@@ -723,12 +793,19 @@ class _GroupScreenState extends State<GroupScreen> {
               ? '${S.of(c, 'grpPlanCard')} · ${e.meta['title']}'
               : S.of(c, 'grpPlanCard'),
           accent: Theme.of(c).colorScheme.primary,
-          badge: e.seq == group.approvedPlanSeq && e.seq > 0
+          badge: mode == 'adopt'
+              ? S.of(c, 'grpAdopted')
+              : (mode != null || (e.seq == group.approvedPlanSeq && e.seq > 0))
               ? S.of(c, 'grpApproved')
               : null,
           body: e.body,
           actions: awaiting
               ? [
+                  OutlinedButton(
+                    key: const Key('plan-adopt'),
+                    onPressed: () => _approve(e, mode: 'adopt'),
+                    child: Text(S.of(c, 'grpAdopt')),
+                  ),
                   FilledButton(
                     key: const Key('plan-approve'),
                     onPressed: () => _approve(e),
@@ -750,7 +827,9 @@ class _GroupScreenState extends State<GroupScreen> {
       case 'approve':
         return _Pill(
           key: Key('approve-${e.seq}'),
-          text: S.of(c, 'grpApproved'),
+          text: e.meta['mode'] == 'adopt'
+              ? S.of(c, 'grpAdopted')
+              : S.of(c, 'grpApproved'),
           strong: true,
         );
       case 'assign':
@@ -792,8 +871,14 @@ class _GroupScreenState extends State<GroupScreen> {
           body: note.isNotEmpty ? note : e.body,
         );
       case 'system':
+        if (e.meta['code'] == 'round_started') {
+          return _RoundDivider(
+            key: Key('round-divider-${e.seq}'),
+            round: (e.meta['round'] as num?)?.toInt() ?? e.round,
+            title: e.meta['title']?.toString() ?? e.body,
+          );
+        }
         final limit = e.meta['code'] == 'limit';
-        final canContinue = limit && e.meta['can_continue'] == true;
         return _Card(
           key: Key('system-card-${e.seq}'),
           icon: limit ? Icons.speed : Icons.info_outline,
@@ -802,21 +887,6 @@ class _GroupScreenState extends State<GroupScreen> {
               ? RymeshTheme.warning
               : Theme.of(c).colorScheme.onSurfaceVariant,
           body: e.body,
-          actions: canContinue && isLatestLimit
-              ? [
-                  FilledButton(
-                    key: const Key('group-continue'),
-                    onPressed: () => _run(
-                      () => widget.api.groupAction(
-                        id,
-                        'continue',
-                        node: widget.node,
-                      ),
-                    ),
-                    child: Text(S.of(c, 'grpContinue')),
-                  ),
-                ]
-              : const [],
         );
       default:
         // Unknown kinds from a newer console: show the text, never crash.
@@ -827,46 +897,103 @@ class _GroupScreenState extends State<GroupScreen> {
   }
 }
 
-class _MemberStrip extends StatelessWidget {
-  const _MemberStrip({required this.group, required this.onOpen});
+class _StatusSheet extends StatelessWidget {
+  const _StatusSheet({required this.group});
   final Group group;
-  final void Function(GroupMember) onOpen;
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 76,
-      child: ListView(
-        key: const Key('group-member-strip'),
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+    final status = groupStatus(context, group);
+    Widget row(String k, String v, {Color? color, Key? key}) => Padding(
+      key: key,
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
         children: [
-          for (final m in group.members)
-            InkWell(
-              key: Key('member-${m.name}'),
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => onOpen(m),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    MemberAvatar(
-                      member: m,
-                      color: memberColor(group, m.name),
-                      size: 36,
-                    ),
-                    Text(
-                      m.isHost ? '${m.name} ★' : m.name,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+          Expanded(
+            child: Text(k, style: TextStyle(color: colors.onSurfaceVariant)),
+          ),
+          Text(
+            v,
+            style: TextStyle(fontWeight: FontWeight.w600, color: color),
+          ),
+        ],
+      ),
+    );
+    return SafeArea(
+      child: Padding(
+        key: const Key('group-status-sheet'),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              S.of(context, 'grpStatusDetails'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            row(
+              S.of(context, 'grpStatusPhase'),
+              status.text,
+              color: status.color,
+              key: const Key('status-phase'),
+            ),
+            if (group.round > 0)
+              row(
+                S.of(context, 'grpStatusRoundLabel'),
+                '${group.round}',
+                key: const Key('status-round'),
+              ),
+            const Divider(),
+            Text(
+              S.of(context, 'grpStatusMembers'),
+              style: TextStyle(color: colors.onSurfaceVariant),
+            ),
+            for (final m in group.members)
+              row(
+                m.isHost ? '${m.name} ★' : m.name,
+                stateLabel(context, m.state),
+                color: stateColor(m.state),
+                key: Key('status-member-${m.name}'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RoundDivider extends StatelessWidget {
+  const _RoundDivider({super.key, required this.round, required this.title});
+  final int round;
+  final String title;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final label = fmt(context, 'grpRoundDivider', round);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          Expanded(child: Divider(color: colors.outlineVariant)),
+          Flexible(
+            flex: 4,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                title.isEmpty ? label : '$label · $title',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurfaceVariant,
                 ),
               ),
             ),
+          ),
+          Expanded(child: Divider(color: colors.outlineVariant)),
         ],
       ),
     );

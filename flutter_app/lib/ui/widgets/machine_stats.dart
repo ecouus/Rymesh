@@ -454,7 +454,7 @@ class _StatsCard extends StatelessWidget {
           label: S.chat(c, '磁盘'),
           percent: d.percent,
           value: '${_fmtBytes(d.used)} / ${_fmtBytes(d.total)}',
-          sub: d.label,
+          top: d.label,
         ),
       if (s.powerW != null || s.uptime != null)
         Padding(

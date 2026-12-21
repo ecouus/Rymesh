@@ -1,0 +1,474 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:rymesh_app/api/client.dart';
+import 'package:rymesh_app/api/models.dart';
+import 'package:rymesh_app/ui/screens/group_create_screen.dart';
+import 'package:rymesh_app/ui/screens/group_screen.dart';
+import 'package:rymesh_app/ui/theme.dart';
+
+Json groupJson({
+  String phase = 'discuss',
+  bool needsYou = false,
+  int unread = 0,
+}) => {
+  'id': 'g1',
+  'title': 'Auth work',
+  'cwd': '/work/app',
+  'phase': phase,
+  'host': 'claude',
+  'settings': {'max_hops': 3, 'max_replies': 10, 'profile': 'read-only'},
+  'members': [
+    {
+      'name': 'claude',
+      'agent': 'claude',
+      'session_id': 's-claude',
+      'role': 'host',
+      'settings': {'model': 'opus', 'effort': 'high'},
+      'state': 'running',
+    },
+    {
+      'name': 'codex',
+      'agent': 'codex',
+      'session_id': 's-codex',
+      'role': 'member',
+      'settings': <String, dynamic>{},
+      'state': 'idle',
+    },
+  ],
+  'approved_plan_seq': 0,
+  'last_seq': 9,
+  'needs_you': needsYou,
+  'unread': unread,
+  'created_at': '2026-12-21T00:00:00Z',
+  'updated_at': '2026-12-21T00:00:00Z',
+};
+
+Json ev(
+  int seq,
+  String kind, {
+  String sender = 'claude',
+  String target = '',
+  int hop = 0,
+  String body = '',
+  Json meta = const {},
+}) => {
+  'seq': seq,
+  'group_id': 'g1',
+  'kind': kind,
+  'root': 1,
+  'sender': sender,
+  'target': target,
+  'hop': hop,
+  'depth': 0,
+  'task_id': '',
+  'body': body,
+  'meta': meta,
+  'ts': '2026-12-21T00:00:00Z',
+};
+
+class Fake {
+  Fake(this.events, {String phase = 'discuss'})
+    : group = groupJson(phase: phase);
+  final List<Json> events;
+  Json group;
+  final posts = <String, Json>{};
+  final paths = <String>[];
+
+  RymeshApi api() => RymeshApi(
+    'http://fixture.invalid',
+    client: MockClient((request) async {
+      final path = request.url.path;
+      paths.add('${request.method} $path');
+      http.Response ok(Object body, [int code = 200]) => http.Response(
+        jsonEncode(body),
+        code,
+        headers: {'content-type': 'application/json'},
+      );
+      if (path.endsWith('/stream')) return http.Response('', 404);
+      if (path == '/api/groups/g1/events') {
+        return ok({'events': events, 'has_more': false});
+      }
+      if (path == '/api/groups/g1' && request.method == 'GET') {
+        return ok({'group': group});
+      }
+      if (request.method == 'POST') {
+        posts[path] = request.body.isEmpty
+            ? {}
+            : jsonDecode(request.body) as Json;
+        if (path.endsWith('/messages')) {
+          return ok({
+            'event': ev(99, 'msg', sender: 'user', body: 'hi there'),
+          }, 202);
+        }
+        return ok({});
+      }
+      return ok({});
+    }),
+  );
+}
+
+Future<void> pumpGroup(WidgetTester tester, Fake fake) async {
+  tester.view.physicalSize = const Size(900, 1800);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final api = fake.api();
+  addTearDown(api.close);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: RymeshTheme.light,
+      home: GroupScreen(
+        api: api,
+        group: Group.fromJson(fake.group),
+        node: 'local',
+        retry: const Duration(milliseconds: 50),
+      ),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 100));
+  await tester.pump(const Duration(milliseconds: 100));
+}
+
+Future<void> dispose(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump(const Duration(milliseconds: 200));
+}
+
+void main() {
+  group('models', () {
+    test('Group parses members, settings and flags', () {
+      final g = Group.fromJson(groupJson(needsYou: true, unread: 3));
+      expect(g.phase, 'discuss');
+      expect(g.host, 'claude');
+      expect(g.settings.maxHops, 3);
+      expect(g.settings.maxContinue, 5, reason: 'missing keys use defaults');
+      expect(g.members.map((m) => m.name), ['claude', 'codex']);
+      expect(g.members.first.isHost, isTrue);
+      expect(g.members.first.model, 'opus');
+      expect(g.members.first.busy, isTrue);
+      expect(g.needsYou, isTrue);
+      expect(g.unread, 3);
+      expect(g.member('codex')?.sessionId, 's-codex');
+    });
+
+    test('GroupEvent tolerates unknown kinds, fields and null meta', () {
+      final e = GroupEvent.fromJson({
+        'seq': 5,
+        'kind': 'future_kind',
+        'meta': null,
+        'extra': 1,
+      });
+      expect(e.kind, 'future_kind');
+      expect(e.meta, isEmpty);
+      expect(e.hidden, isFalse);
+      expect(
+        GroupEvent.fromJson(ev(2, 'msg', meta: {'quiet': true})).hidden,
+        isTrue,
+      );
+      expect(
+        GroupEvent.fromJson(ev(3, 'msg', sender: 'user')).fromUser,
+        isTrue,
+      );
+    });
+
+    test('Bootstrap carries groups and keeps them in snapshots', () {
+      final b = Bootstrap.fromJson({
+        'agents': [],
+        'sessions': [],
+        'groups': [groupJson()],
+      });
+      expect(b.groups.single.id, 'g1');
+      expect((b.toSnapshotJson()['groups'] as List), hasLength(1));
+      expect(Bootstrap.fromJson({'agents': []}).groups, isEmpty);
+    });
+
+    test('member names are auto-numbered per agent', () {
+      expect(nextMemberName('codex', []), 'codex');
+      expect(nextMemberName('codex', ['codex']), 'codex2');
+      expect(nextMemberName('codex', ['codex', 'codex2']), 'codex3');
+    });
+  });
+
+  testWidgets('timeline hides quiet replies and shows deliver pills', (
+    tester,
+  ) async {
+    final fake = Fake([
+      ev(1, 'msg', sender: 'user', body: 'design the login'),
+      ev(2, 'deliver', sender: 'claude', target: 'codex', hop: 2),
+      ev(3, 'msg', sender: 'codex', body: 'visible reply'),
+      ev(4, 'msg', sender: 'codex', body: 'quiet', meta: {'quiet': true}),
+      ev(5, 'future', body: 'newer console note'),
+    ]);
+    await pumpGroup(tester, fake);
+    expect(find.text('claude → codex · 2/3'), findsOneWidget);
+    expect(find.byKey(const Key('deliver-2')), findsOneWidget);
+    expect(find.byKey(const Key('msg-2')), findsNothing);
+    expect(find.text('visible reply'), findsOneWidget);
+    expect(find.byKey(const Key('msg-4')), findsNothing);
+    expect(find.text('newer console note'), findsOneWidget);
+    expect(find.byKey(const Key('group-phase-bar')), findsOneWidget);
+    expect(find.byKey(const Key('member-codex')), findsOneWidget);
+    await dispose(tester);
+  });
+
+  testWidgets('plan card: approve sends the plan seq', (tester) async {
+    final fake = Fake([
+      ev(1, 'msg', sender: 'user', body: 'go'),
+      ev(2, 'plan', body: '1. do it', meta: {'title': 'Login'}),
+    ], phase: 'awaiting_approval');
+    await pumpGroup(tester, fake);
+    expect(find.byKey(const Key('plan-card-2')), findsOneWidget);
+    expect(find.byKey(const Key('plan-edit')), findsOneWidget);
+    expect(find.byKey(const Key('plan-reject')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('plan-approve')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fake.posts['/api/groups/g1/approve'], {'plan_seq': 2});
+    await dispose(tester);
+  });
+
+  testWidgets('plan card: edit then approve and send back with a note', (
+    tester,
+  ) async {
+    final fake = Fake([
+      ev(2, 'plan', body: 'old plan'),
+    ], phase: 'awaiting_approval');
+    await pumpGroup(tester, fake);
+    await tester.tap(find.byKey(const Key('plan-edit')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('plan-edit-field')),
+      'new plan',
+    );
+    await tester.tap(find.byKey(const Key('plan-edit-submit')));
+    await tester.pumpAndSettle();
+    expect(fake.posts['/api/groups/g1/approve'], {
+      'plan_seq': 2,
+      'edited_text': 'new plan',
+    });
+    await tester.tap(find.byKey(const Key('plan-reject')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('plan-reject-field')),
+      'too big',
+    );
+    await tester.tap(find.byKey(const Key('plan-reject-submit')));
+    await tester.pumpAndSettle();
+    expect(fake.posts['/api/groups/g1/approve'], {
+      'reject': true,
+      'note': 'too big',
+    });
+    await dispose(tester);
+  });
+
+  testWidgets('plan buttons disappear once the phase moved on', (tester) async {
+    final fake = Fake([ev(2, 'plan', body: 'p')], phase: 'execute');
+    await pumpGroup(tester, fake);
+    expect(find.byKey(const Key('plan-card-2')), findsOneWidget);
+    expect(find.byKey(const Key('plan-approve')), findsNothing);
+    await dispose(tester);
+  });
+
+  testWidgets('limit card shows Continue only when can_continue', (
+    tester,
+  ) async {
+    final fake = Fake([
+      ev(
+        3,
+        'system',
+        sender: 'system',
+        body: 'hop limit',
+        meta: {'code': 'limit', 'can_continue': true, 'needs_you': true},
+      ),
+    ]);
+    await pumpGroup(tester, fake);
+    await tester.tap(find.byKey(const Key('group-continue')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fake.posts.containsKey('/api/groups/g1/continue'), isTrue);
+    await dispose(tester);
+
+    final blocked = Fake([
+      ev(
+        3,
+        'system',
+        sender: 'system',
+        body: 'hop limit',
+        meta: {'code': 'limit', 'can_continue': false},
+      ),
+    ]);
+    await pumpGroup(tester, blocked);
+    expect(find.byKey(const Key('system-card-3')), findsOneWidget);
+    expect(find.byKey(const Key('group-continue')), findsNothing);
+    await dispose(tester);
+  });
+
+  testWidgets('assign, report and review render as cards', (tester) async {
+    final fake = Fake([
+      ev(
+        4,
+        'assign',
+        sender: 'claude',
+        target: 'codex',
+        body: 'write api',
+        meta: {
+          'name': 'api',
+          'worktree_path': '/work/app/.rymesh/worktrees/g1/api',
+          'branch': 'rymesh/g1/api',
+        },
+      ),
+      ev(
+        5,
+        'report',
+        sender: 'codex',
+        body: 'done',
+        meta: {'diff_stat': ' a.go | 2 +-'},
+      ),
+      ev(
+        6,
+        'review',
+        body: 'ok',
+        meta: {'verdict': 'rework', 'to': 'codex', 'note': 'add tests'},
+      ),
+    ], phase: 'review');
+    await pumpGroup(tester, fake);
+    expect(find.byKey(const Key('assign-card-4')), findsOneWidget);
+    expect(find.text('Branch rymesh/g1/api'), findsOneWidget);
+    expect(find.text(' a.go | 2 +-'), findsOneWidget);
+    expect(find.text('add tests'), findsOneWidget);
+    await dispose(tester);
+  });
+
+  testWidgets('composer sends, @chips insert mentions, ask-plan works', (
+    tester,
+  ) async {
+    final fake = Fake([ev(1, 'msg', sender: 'user', body: 'hello')]);
+    await pumpGroup(tester, fake);
+    await tester.tap(find.byKey(const Key('mention-codex')));
+    await tester.pump();
+    final field = tester.widget<TextField>(
+      find.byKey(const Key('group-composer-field')),
+    );
+    expect(field.controller!.text, '@codex ');
+    await tester.enterText(
+      find.byKey(const Key('group-composer-field')),
+      '@codex hi there',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('group-send-button')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fake.posts['/api/groups/g1/messages']!['text'], '@codex hi there');
+    expect(fake.posts['/api/groups/g1/messages']!['request_id'], isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('msg-99')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('group-ask-plan')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fake.posts.containsKey('/api/groups/g1/plan'), isTrue);
+    await dispose(tester);
+  });
+
+  testWidgets('stop, resume and merge actions', (tester) async {
+    final fake = Fake([ev(1, 'msg', sender: 'user', body: 'x')]);
+    await pumpGroup(tester, fake);
+    await tester.tap(find.byKey(const Key('group-stop')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fake.posts.containsKey('/api/groups/g1/stop'), isTrue);
+    await dispose(tester);
+
+    final paused = Fake([
+      ev(1, 'msg', sender: 'user', body: 'x'),
+    ], phase: 'paused');
+    await pumpGroup(tester, paused);
+    expect(find.byKey(const Key('group-paused-chip')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('group-resume')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(paused.posts.containsKey('/api/groups/g1/resume'), isTrue);
+    await dispose(tester);
+
+    final done = Fake([ev(1, 'msg', sender: 'user', body: 'x')], phase: 'done');
+    await pumpGroup(tester, done);
+    await tester.tap(find.byKey(const Key('group-merge')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('group-merge-confirm')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(done.posts.containsKey('/api/groups/g1/merge'), isTrue);
+    await dispose(tester);
+  });
+
+  testWidgets('create flow names duplicate agents and picks the host', (
+    tester,
+  ) async {
+    Json? created;
+    final api = RymeshApi(
+      'http://fixture.invalid',
+      client: MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/api/groups') {
+          created = jsonDecode(request.body) as Json;
+          return http.Response(
+            jsonEncode({'group': groupJson()}),
+            201,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response(
+          '{}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    addTearDown(api.close);
+    tester.view.physicalSize = const Size(900, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final data = Bootstrap.fromJson({
+      'agents': [
+        {'name': 'claude', 'label': 'Claude', 'available': true},
+        {'name': 'codex', 'label': 'Codex', 'available': true},
+      ],
+      'sessions': [],
+      'config': {'default_cwd': '/work/app'},
+    });
+    Group? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: RymeshTheme.light,
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () async => result = await Navigator.push<Group>(
+              c,
+              MaterialPageRoute(
+                builder: (_) => GroupCreateScreen(
+                  api: api,
+                  node: 'local',
+                  nodeName: 'local',
+                  data: data,
+                ),
+              ),
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add-agent-claude')));
+    await tester.tap(find.byKey(const Key('add-agent-codex')));
+    await tester.tap(find.byKey(const Key('add-agent-codex')));
+    await tester.pump();
+    expect(find.byKey(const Key('draft-member-codex2')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('host-codex')));
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('group-create-submit')));
+    await tester.tap(find.byKey(const Key('group-create-submit')));
+    await tester.pumpAndSettle();
+    expect(created!['cwd'], '/work/app');
+    expect(created!['title'], 'app');
+    final members = (created!['members'] as List).cast<Json>();
+    expect(members.map((m) => m['name']), ['claude', 'codex', 'codex2']);
+    expect(members.firstWhere((m) => m['role'] == 'host')['name'], 'codex');
+    expect(result?.id, 'g1');
+  });
+}

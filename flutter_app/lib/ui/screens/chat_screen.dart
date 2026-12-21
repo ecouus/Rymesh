@@ -142,7 +142,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    unawaited(stats.restore());
     _nodeStatusTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
       try {
         final listing = await widget.api.nodes(fast: false);

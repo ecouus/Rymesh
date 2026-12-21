@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:ui' show FontFeature, ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../api/client.dart';
 import '../../api/models.dart';
@@ -10,16 +9,13 @@ import '../strings.dart';
 import '../theme.dart';
 
 /// Polls a device's hardware numbers for the chat screen, only while the
-/// status card or the pinned strip is showing and the app is in front.
+/// status card is showing and the app is in front.
 class MachineStatsController extends ChangeNotifier {
   MachineStatsController({
     required this.api,
     required this.node,
     this.interval = const Duration(seconds: 2),
   });
-
-  static const pinKey = 'stats:pinned';
-  static const hintKey = 'stats:hint-seen';
 
   final RymeshApi api;
   final String node;
@@ -28,53 +24,23 @@ class MachineStatsController extends ChangeNotifier {
   MachineStats? stats;
   Object? failure;
   bool tooOld = false;
-  bool pinned = false;
   bool expanded = false;
-  bool hintVisible = false;
   bool _foreground = true;
   bool _disposed = false;
   bool _inFlight = false;
   Timer? _timer;
 
-  bool get visible => expanded || pinned;
+  bool get visible => expanded;
   bool get polling => _timer != null || _inFlight;
   bool get unsupported => stats != null && !stats!.supported;
-
-  Future<void> restore() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_disposed) return;
-    pinned = prefs.getBool(pinKey) ?? false;
-    notifyListeners();
-    _sync();
-  }
 
   void toggleExpanded() => setExpanded(!expanded);
 
   void setExpanded(bool value) {
     if (expanded == value) return;
     expanded = value;
-    hintVisible = false;
-    if (value) _maybeShowHint();
     notifyListeners();
     _sync();
-  }
-
-  Future<void> _maybeShowHint() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_disposed || prefs.getBool(hintKey) == true) return;
-    await prefs.setBool(hintKey, true);
-    if (_disposed || !expanded) return;
-    hintVisible = true;
-    notifyListeners();
-  }
-
-  Future<void> setPinned(bool value) async {
-    if (pinned == value) return;
-    pinned = value;
-    notifyListeners();
-    _sync();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(pinKey, value);
   }
 
   void setForeground(bool value) {
@@ -157,7 +123,7 @@ String _uptime(BuildContext c, int seconds) {
   return '$m$minute';
 }
 
-/// What the card or strip says when there is nothing to show yet.
+/// What the card says when there is nothing to show yet.
 String? _problem(BuildContext c, MachineStatsController ctl) {
   if (ctl.tooOld) return S.chat(c, '该设备版本过旧，升级后可查看');
   final s = ctl.stats;
@@ -167,75 +133,6 @@ String? _problem(BuildContext c, MachineStatsController ctl) {
   }
   if (s == null) return S.chat(c, '读取中…');
   return null;
-}
-
-/// The slim one-line strip under the app bar (shown while pinned).
-class MachineStatsStrip extends StatelessWidget {
-  const MachineStatsStrip({super.key, required this.controller});
-  final MachineStatsController controller;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: controller,
-    builder: (context, _) {
-      final colors = Theme.of(context).colorScheme;
-      final s = controller.stats;
-      final problem = _problem(context, controller);
-      final parts = <String>[
-        if (problem == null && s != null) ...[
-          if (s.cpuPercent != null) 'CPU ${_pct(s.cpuPercent!)}',
-          if (s.mem != null) '${S.chat(context, '内存')} ${_pct(s.mem!.percent)}',
-          if (s.gpuPercent != null) 'GPU ${_pct(s.gpuPercent!)}',
-        ],
-      ];
-      return AnimatedSize(
-        duration: RymeshTheme.motion,
-        curve: Curves.easeOutCubic,
-        alignment: Alignment.topCenter,
-        child: !controller.pinned
-            ? const SizedBox(width: double.infinity)
-            : Material(
-                key: const Key('stats-strip'),
-                color: colors.surfaceContainerHighest.withValues(alpha: 0.55),
-                child: InkWell(
-                  onTap: () => controller.setExpanded(true),
-                  child: Container(
-                    width: double.infinity,
-                    height: 26,
-                    alignment: Alignment.centerLeft,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Row(
-                      children: [
-                        Icon(Icons.speed, size: 13, color: colors.primary),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            problem ?? parts.join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.2,
-                              color: colors.onSurfaceVariant,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          Icons.expand_more,
-                          size: 16,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-      );
-    },
-  );
 }
 
 /// The translucent card that drops down over the chat, with a tap-away scrim.
@@ -354,28 +251,8 @@ class _StatsCard extends StatelessWidget {
                 ),
               ),
             ),
-            Text(S.chat(c, '固定'), style: muted),
-            const SizedBox(width: 4),
-            Transform.scale(
-              scale: 0.8,
-              child: Switch(
-                key: const Key('stats-pin-toggle'),
-                value: controller.pinned,
-                onChanged: controller.setPinned,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-            ),
           ],
         ),
-        if (controller.hintVisible)
-          Padding(
-            key: const Key('stats-pin-hint'),
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(
-              S.chat(c, '打开「固定」，聊天时顶部会一直显示简要状态'),
-              style: muted.copyWith(color: colors.primary),
-            ),
-          ),
         if (problem != null)
           Padding(
             key: const Key('stats-problem'),
@@ -617,7 +494,7 @@ class _Cores extends StatelessWidget {
   }
 }
 
-/// Lays the pinned strip above [child] and the dropdown card over it.
+/// Lays the dropdown card over [child].
 class MachineStatsHost extends StatelessWidget {
   const MachineStatsHost({
     super.key,
@@ -630,12 +507,7 @@ class MachineStatsHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Stack(
     children: [
-      Column(
-        children: [
-          MachineStatsStrip(controller: controller),
-          Expanded(child: child),
-        ],
-      ),
+      child,
       Positioned.fill(child: MachineStatsOverlay(controller: controller)),
     ],
   );

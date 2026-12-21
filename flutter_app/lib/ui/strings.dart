@@ -292,8 +292,6 @@ class S {
     "工具": "Tool",
     "终端": "Terminal",
     "状态": "Stats",
-    "固定": "Pin",
-    "打开「固定」，聊天时顶部会一直显示简要状态": "Turn on Pin to keep a short status line at the top while you chat",
     "读取中…": "Reading…",
     "该设备版本过旧，升级后可查看": "This device is too old. Upgrade it to see stats",
     "该设备系统暂不支持查看状态": "Stats are not supported on this device's system",

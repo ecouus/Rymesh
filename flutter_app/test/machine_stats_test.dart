@@ -88,14 +88,11 @@ Future<void> _leave(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('the stats button opens and closes the card; default is unpinned', (
-    tester,
-  ) async {
+  testWidgets('the stats button opens and closes the card', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final calls = <String>[];
     await _pump(tester, () => _json(_stats), statsCalls: calls);
     expect(find.byKey(const Key('stats-card')), findsNothing);
-    expect(find.byKey(const Key('stats-strip')), findsNothing);
     expect(calls, isEmpty, reason: 'no polling while nothing is visible');
 
     await tester.tap(find.byKey(const Key('chat-stats-button')));
@@ -107,12 +104,6 @@ void main() {
     expect(find.text('92%'), findsOneWidget);
     expect(find.text('RTX 4090'), findsOneWidget);
     expect(calls, isNotEmpty);
-    // The one-time hint about pinning shows on the first open only.
-    expect(find.byKey(const Key('stats-pin-hint')), findsOneWidget);
-    final switchWidget = tester.widget<Switch>(
-      find.byKey(const Key('stats-pin-toggle')),
-    );
-    expect(switchWidget.value, isFalse);
 
     // Tapping outside closes it, and polling stops.
     await tester.tapAt(const Offset(180, 600));
@@ -122,46 +113,12 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     expect(calls.length, after);
 
-    // Open again with the button, close with the button; no hint any more.
+    // Open again with the button, close with the button.
     await tester.tap(find.byKey(const Key('chat-stats-button')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('stats-card')), findsOneWidget);
-    expect(find.byKey(const Key('stats-pin-hint')), findsNothing);
     await tester.tap(find.byKey(const Key('chat-stats-button')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('stats-card')), findsNothing);
-    await _leave(tester);
-  });
-
-  testWidgets('pinning shows the one-line strip and is remembered', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    await _pump(tester, () => _json(_stats));
-    await tester.tap(find.byKey(const Key('chat-stats-button')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('stats-pin-toggle')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('stats-strip')), findsOneWidget);
-    expect(
-      (await SharedPreferences.getInstance()).getBool('stats:pinned'),
-      isTrue,
-    );
-    // Close the card: the strip stays and keeps polling.
-    await tester.tapAt(const Offset(180, 600));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('stats-card')), findsNothing);
-    expect(find.text('CPU 34% · Memory 61% · GPU 92%'), findsOneWidget);
-    // Tapping the strip expands the card.
-    await tester.tap(find.byKey(const Key('stats-strip')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('stats-card')), findsOneWidget);
-    await _leave(tester);
-
-    // A new chat screen starts pinned.
-    await _pump(tester, () => _json(_stats));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('stats-strip')), findsOneWidget);
     expect(find.byKey(const Key('stats-card')), findsNothing);
     await _leave(tester);
   });

@@ -1205,6 +1205,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         listTileTheme: theme.listTileTheme.copyWith(
           tileColor: colors.surfaceContainerLow,
           shape: rowShape,
+          iconColor: colors.onSurface,
+          titleTextStyle: theme.textTheme.titleMedium?.copyWith(
+            color: colors.onSurface,
+          ),
+          subtitleTextStyle: theme.textTheme.bodyMedium?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+          minVerticalPadding: 12,
         ),
         expansionTileTheme: theme.expansionTileTheme.copyWith(
           backgroundColor: colors.surfaceContainerLow,
@@ -1421,12 +1430,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         title: Row(
           children: [
             Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
             const SizedBox(width: 8),
             Container(
@@ -1452,7 +1456,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 version,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+                style: TextStyle(color: colors.onSurfaceVariant),
               ),
         children: [
           Divider(height: 1, thickness: 0.6, color: colors.outlineVariant),
@@ -1582,60 +1586,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _categoryRow(
-    IconData icon,
-    String title,
-    String subtitle,
-    String page, {
+  /// One tappable settings row: 24px icon, 17px title, grey subtitle.
+  Widget _settingsRow({
+    Key? key,
+    required IconData icon,
+    required String title,
+    String subtitle = '',
+    required VoidCallback onTap,
+    Color? tint,
+    Widget? trailing,
     bool last = false,
-    bool accent = false,
   }) {
     final colors = Theme.of(context).colorScheme;
-    final tint = accent ? const Color(0xFF2F6FE4) : colors.onSurface;
+    final color = tint ?? colors.onSurface;
     return Column(
       children: [
         InkWell(
-          key: Key(
-            accent ? 'settings-update-$page' : 'settings-category-$page',
-          ),
-          onTap: () => Navigator.push<void>(
-            context,
-            MaterialPageRoute(
-              builder: (_) => ValueListenableBuilder<int>(
-                valueListenable: changes,
-                builder: (_, _, _) => _shell(
-                  title,
-                  () => _pageChildren(page),
-                  onRefresh: page == 'agents'
-                      ? () async {
-                          try {
-                            await api.rescanAgents(node: widget.state.node);
-                          } catch (_) {}
-                          await load();
-                        }
-                      : null,
-                ),
-              ),
-            ),
-          ),
+          key: key,
+          onTap: onTap,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 64),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               child: Row(
                 children: [
-                  Icon(icon, size: 24, color: tint),
+                  Icon(icon, size: 24, color: color),
                   const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          accent ? subtitle : title,
+                          title,
                           style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(fontSize: 17, color: tint),
+                              ?.copyWith(fontSize: 17, color: color),
                         ),
-                        if (!accent && subtitle.isNotEmpty)
+                        if (subtitle.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
@@ -1649,7 +1635,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                   ),
-                  Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+                  trailing ??
+                      Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
                 ],
               ),
             ),
@@ -1657,6 +1644,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         if (!last) Divider(height: 1, color: colors.outlineVariant),
       ],
+    );
+  }
+
+  Widget _categoryRow(
+    IconData icon,
+    String title,
+    String subtitle,
+    String page, {
+    bool last = false,
+    bool accent = false,
+  }) {
+    return _settingsRow(
+      key: Key(accent ? 'settings-update-$page' : 'settings-category-$page'),
+      icon: icon,
+      title: accent ? subtitle : title,
+      subtitle: accent ? '' : subtitle,
+      tint: accent ? const Color(0xFF2F6FE4) : null,
+      last: last,
+      onTap: () => Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ValueListenableBuilder<int>(
+            valueListenable: changes,
+            builder: (_, _, _) => _shell(
+              title,
+              () => _pageChildren(page),
+              onRefresh: page == 'agents'
+                  ? () async {
+                      try {
+                        await api.rescanAgents(node: widget.state.node);
+                      } catch (_) {}
+                      await load();
+                    }
+                  : null,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1911,29 +1936,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ..._keysSectionWidgets(),
       ],
       'migration' => [
-        OutlinedButton(
-          onPressed: () => report(exportFile),
-          child: Text(t('exportFile')),
-        ),
-        OutlinedButton(
-          onPressed: () => report(showQr),
-          child: Text(t('showQr')),
+        SettingsCard(
+          margin: EdgeInsets.zero,
+          children: [
+            _settingsRow(
+              icon: Icons.file_upload_outlined,
+              title: t('exportFile'),
+              onTap: () => report(exportFile),
+            ),
+            _settingsRow(
+              icon: Icons.qr_code_2,
+              title: t('showQr'),
+              onTap: () => report(showQr),
+              last: true,
+            ),
+          ],
         ),
         _head(t('importDevices')),
-        OutlinedButton(
-          onPressed: () => report(importFile),
-          child: Text(t('importFile')),
-        ),
-        OutlinedButton(
-          onPressed: () => report(scanQr),
-          child: Text(t('scanQr')),
-        ),
-        TextButton(
-          onPressed: () => report(() async {
-            final bundle = await ask(t('pasteBundle'), lines: 4);
-            if (bundle != null) await importBundle(bundle);
-          }),
-          child: Text(t('pasteBundle')),
+        SettingsCard(
+          margin: EdgeInsets.zero,
+          children: [
+            _settingsRow(
+              icon: Icons.file_download_outlined,
+              title: t('importFile'),
+              onTap: () => report(importFile),
+            ),
+            _settingsRow(
+              icon: Icons.qr_code_scanner,
+              title: t('scanQr'),
+              onTap: () => report(scanQr),
+            ),
+            _settingsRow(
+              icon: Icons.content_paste,
+              title: t('pasteBundle'),
+              last: true,
+              onTap: () => report(() async {
+                final bundle = await ask(t('pasteBundle'), lines: 4);
+                if (bundle != null) await importBundle(bundle);
+              }),
+            ),
+          ],
         ),
       ],
       'interface' => [
@@ -2419,36 +2461,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             padding: const EdgeInsets.all(16),
             child: Row(
               children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: colors.outlineVariant.withValues(alpha: 0.6),
-                      width: 0.8,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.06),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: const Text(
-                    '>_',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 22,
-                      fontWeight: FontWeight.w900,
-                      color: Color(0xFF171718),
-                      letterSpacing: -1,
-                    ),
-                  ),
-                ),
+                const CurrentAppIcon(size: 52),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -2529,7 +2542,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           div,
           ListTile(
             key: const Key('check-app-update'),
-            dense: true,
             title: Text(t('checkUpdate')),
             subtitle: _latestRelease == null
                 ? null
@@ -2606,19 +2618,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _info(String label, Object? value) => ListTile(
-    dense: true,
     title: Text(label),
     subtitle: SelectableText(value?.toString() ?? '—'),
   );
 
-  Widget _head(String text) => Padding(
-    padding: const EdgeInsets.only(top: 18, bottom: 2, left: 4),
-    child: Text(
-      text,
-      style: Theme.of(context).textTheme.labelMedium
-          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-    ),
-  );
+  Widget _head(String text) => _sectionHeader(text);
 }
 
 class _AskDialog extends StatefulWidget {

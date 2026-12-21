@@ -46,9 +46,8 @@ class _AppIconPickerState extends State<AppIconPicker> {
       if (mounted) setState(() => _current = name);
     } on PlatformException catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message ?? e.code)),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message ?? e.code)));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -124,11 +123,11 @@ class _AppIconPickerState extends State<AppIconPicker> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(t('appIcon'), style: theme.textTheme.bodyLarge),
+          Text(t('appIcon'), style: theme.textTheme.titleMedium),
           const SizedBox(height: 2),
           Text(
             t('appIconHint'),
-            style: theme.textTheme.bodySmall?.copyWith(
+            style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
@@ -144,4 +143,56 @@ class _AppIconPickerState extends State<AppIconPicker> {
       ),
     );
   }
+}
+
+/// The app's own icon at [size], in the variant currently chosen for the
+/// launcher (white until the native side says otherwise).
+class CurrentAppIcon extends StatefulWidget {
+  const CurrentAppIcon({super.key, this.size = 52, this.channel = _console});
+  final double size;
+  final MethodChannel channel;
+  @override
+  State<CurrentAppIcon> createState() => _CurrentAppIconState();
+}
+
+class _CurrentAppIconState extends State<CurrentAppIcon> {
+  String _name = 'white';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final name = await widget.channel.invokeMethod<String>('getAppIcon');
+      if (mounted && (name == 'white' || name == 'black')) {
+        setState(() => _name = name!);
+      }
+    } on PlatformException {
+      // keep white
+    } on MissingPluginException {
+      // not running on Android
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(widget.size * 0.27),
+    child: Image.asset(
+      'assets/icons/app_icon_$_name.png',
+      width: widget.size,
+      height: widget.size,
+      errorBuilder: (_, _, _) => SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: ColoredBox(
+          color: _name == 'black'
+              ? const Color(0xFF000000)
+              : const Color(0xFFFFFFFF),
+        ),
+      ),
+    ),
+  );
 }

@@ -969,16 +969,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
           actions: [
             _headerAction(
-              key: const Key('chat-terminal-button'),
-              tooltip: S.chat(c, '终端'),
-              icon: Icons.terminal,
-              onPressed: openTerminal,
-            ),
-            _headerAction(
               key: const Key('chat-stats-button'),
               tooltip: S.chat(c, '状态'),
               icon: Icons.speed,
               onPressed: stats.toggleExpanded,
+            ),
+            _headerAction(
+              key: const Key('chat-terminal-button'),
+              tooltip: S.chat(c, '终端'),
+              icon: Icons.terminal,
+              onPressed: openTerminal,
             ),
             _headerAction(
               key: const Key('chat-files-button'),

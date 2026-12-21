@@ -117,6 +117,7 @@ class ConversationTimeline extends StatelessWidget {
     super.key,
     required this.viewportKey,
     required this.controller,
+    required this.composerFocus,
     required this.centerKey,
     required this.loadingOlder,
     required this.olderCount,
@@ -128,6 +129,7 @@ class ConversationTimeline extends StatelessWidget {
   final Key viewportKey, centerKey;
   final Key? loadingKey;
   final ScrollController controller;
+  final FocusNode composerFocus;
   final bool loadingOlder;
   final int olderCount, currentCount;
   final IndexedWidgetBuilder itemBuilder;
@@ -136,6 +138,7 @@ class ConversationTimeline extends StatelessWidget {
   Widget build(BuildContext context) => CustomScrollView(
     key: viewportKey,
     controller: controller,
+    physics: _ConversationScrollPhysics(composerFocus: composerFocus),
     center: centerKey,
     slivers: [
       if (loadingOlder)
@@ -178,6 +181,44 @@ class ConversationTimeline extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _ConversationScrollPhysics extends ScrollPhysics {
+  const _ConversationScrollPhysics({required this.composerFocus, super.parent});
+
+  final FocusNode composerFocus;
+
+  @override
+  _ConversationScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ConversationScrollPhysics(
+        composerFocus: composerFocus,
+        parent: buildParent(ancestor),
+      );
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    // Keep the latest message above the composer as its available space
+    // shrinks. Correct the offset during layout, before the resized frame.
+    const bottomTolerance = 24.0;
+    if (composerFocus.hasFocus &&
+        !isScrolling &&
+        newPosition.viewportDimension < oldPosition.viewportDimension &&
+        oldPosition.maxScrollExtent - newPosition.pixels <= bottomTolerance &&
+        newPosition.maxScrollExtent > newPosition.pixels) {
+      return newPosition.maxScrollExtent;
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
+  }
 }
 
 class ConversationScrollToBottom extends StatelessWidget {

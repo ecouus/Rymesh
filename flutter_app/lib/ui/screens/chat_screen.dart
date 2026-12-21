@@ -873,6 +873,7 @@ class _ChatScreenState extends State<ChatScreen>
                                 return ConversationTimeline(
                                   viewportKey: _viewportKey,
                                   controller: scroll,
+                                  composerFocus: inputFocus,
                                   centerKey: _centerSliverKey,
                                   loadingOlder: loadingOlder,
                                   olderCount: olderCount,

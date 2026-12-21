@@ -689,6 +689,118 @@ void main() {
     await dispose(tester);
   });
 
+  for (final isGroup in [false, true]) {
+    testWidgets(
+      'keyboard keeps the latest message visible in ${isGroup ? 'group' : 'single'} chat',
+      (tester) async {
+        const size = Size(390, 800);
+        const latest = 'Message 30';
+        if (isGroup) {
+          await pumpGroup(
+            tester,
+            Fake([
+              for (var i = 1; i <= 30; i++)
+                ev(i, 'msg', sender: 'user', body: 'Message $i'),
+            ]),
+            size: size,
+          );
+        } else {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          const session = Session(
+            'chat',
+            'codex',
+            '/work/app',
+            '',
+            '',
+            '',
+            '',
+            {},
+          );
+          final api = RymeshApi(
+            'http://fixture.invalid',
+            client: MockClient((request) async {
+              final path = request.url.path;
+              if (path.endsWith('/stream')) return http.Response('', 404);
+              final body = switch (path) {
+                '/api/sessions/chat' => {
+                  'session': {
+                    'id': 'chat',
+                    'agent': 'codex',
+                    'cwd': '/work/app',
+                  },
+                },
+                '/api/sessions/chat/events' => {
+                  'events': [
+                    for (var i = 1; i <= 30; i++)
+                      {
+                        'seq': i,
+                        'kind': 'user',
+                        'task_id': 'task-$i',
+                        'payload': {'text': 'Message $i'},
+                      },
+                  ],
+                },
+                _ => {'permissions': []},
+              };
+              return http.Response(
+                jsonEncode(body),
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+            }),
+          );
+          addTearDown(api.close);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: RymeshTheme.light,
+              home: ChatScreen(
+                api: api,
+                session: session,
+                node: 'local',
+                profile: 'read-only',
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final timeline = find.byType(CustomScrollView);
+        final scroll = tester.widget<CustomScrollView>(timeline).controller!;
+        final field = find.byKey(
+          Key(isGroup ? 'group-composer-field' : 'composer-field'),
+        );
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        final initialBottom = tester.getBottomLeft(find.text(latest)).dy;
+        await tester.tap(field);
+        await tester.pumpAndSettle();
+
+        for (final inset in [120.0, 300.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pumpAndSettle();
+          expect(scroll.position.extentAfter, closeTo(0, 1));
+          final messageBottom = tester.getBottomLeft(find.text(latest)).dy;
+          expect(messageBottom, lessThan(initialBottom - inset));
+          expect(messageBottom, lessThan(tester.getTopLeft(field).dy));
+        }
+
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pumpAndSettle();
+        scroll.jumpTo(scroll.position.maxScrollExtent - 400);
+        await tester.pumpAndSettle();
+        final historyOffset = scroll.offset;
+        await tester.tap(field);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        await tester.pumpAndSettle();
+        expect(scroll.offset, closeTo(historyOffset, 1));
+        await dispose(tester);
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
+  }
+
   testWidgets('round_started renders as a divider', (tester) async {
     final fake = Fake(
       [

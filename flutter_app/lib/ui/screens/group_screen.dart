@@ -719,6 +719,7 @@ class _GroupScreenState extends State<GroupScreen>
       key: const ValueKey('group-timeline-body'),
       viewportKey: const Key('group-timeline'),
       controller: _scroll,
+      composerFocus: inputFocus,
       centerKey: _centerKey,
       loadingOlder: _loadingOlder,
       loadingKey: const Key('group-loading-older'),

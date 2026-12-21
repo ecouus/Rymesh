@@ -405,7 +405,7 @@ class _StatsCard extends StatelessWidget {
           label: 'CPU',
           percent: s.cpuPercent!,
           value: _pct(s.cpuPercent!),
-          sub: [if (s.cpuName.isNotEmpty) s.cpuName, ...extra].join(' · '),
+          top: [if (s.cpuName.isNotEmpty) s.cpuName, ...extra].join(' · '),
         )
       else if (extra.isNotEmpty)
         _TextRow(label: 'CPU', value: extra.join(' · ')),

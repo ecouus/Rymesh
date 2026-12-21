@@ -706,12 +706,13 @@ class RymeshApi {
     return Group.fromJson(Json.from((d['group'] ?? d) as Map));
   }
 
-  Future<void> patchGroup(
+  Future<Group> patchGroup(
     String id,
     Json patch, {
     String node = 'local',
   }) async {
-    await _request('PATCH', _g(id), body: patch, node: node);
+    final d = await _request('PATCH', _g(id), body: patch, node: node);
+    return Group.fromJson(Json.from((d['group'] ?? d) as Map));
   }
 
   Future<void> deleteGroup(String id, {String node = 'local'}) async {
@@ -725,9 +726,12 @@ class RymeshApi {
     int limit = 200,
     String node = 'local',
   }) async {
+    // Neither cursor: the newest page (has_more says older ones exist).
     final q = before != null
         ? '?before=$before&limit=$limit'
-        : '?after=${after ?? 0}&limit=$limit';
+        : after != null
+        ? '?after=$after&limit=$limit'
+        : '?limit=$limit';
     final d = await _request('GET', '${_g(id)}/events$q', node: node);
     return (
       events: _list(d['events'], GroupEvent.fromJson),

@@ -486,7 +486,7 @@ void main() {
     await dispose(tester);
   });
 
-  testWidgets('create flow names duplicate agents and picks the host', (
+  testWidgets('create flow names duplicate agents; first one leads', (
     tester,
   ) async {
     Json? created;
@@ -549,8 +549,6 @@ void main() {
     await tester.tap(find.byKey(const Key('add-agent-codex')));
     await tester.pump();
     expect(find.byKey(const Key('draft-member-codex2')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('host-codex')));
-    await tester.pump();
     await tester.ensureVisible(find.byKey(const Key('group-create-submit')));
     await tester.tap(find.byKey(const Key('group-create-submit')));
     await tester.pumpAndSettle();
@@ -558,7 +556,8 @@ void main() {
     expect(created!['title'], 'app');
     final members = (created!['members'] as List).cast<Json>();
     expect(members.map((m) => m['name']), ['claude', 'codex', 'codex2']);
-    expect(members.firstWhere((m) => m['role'] == 'host')['name'], 'codex');
+    expect(members.firstWhere((m) => m['role'] == 'host')['name'], 'claude');
+    expect(find.byKey(const Key('host-codex')), findsNothing);
     expect(result?.id, 'g1');
   });
 }

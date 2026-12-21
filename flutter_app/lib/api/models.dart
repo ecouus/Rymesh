@@ -177,6 +177,19 @@ class Bootstrap {
   final List<Json> permissions;
   final List<Group> groups;
 
+  /// The same bootstrap with another group list (home auto-refresh).
+  Bootstrap withGroups(List<Group> next) => Bootstrap(
+    agents,
+    sessions,
+    csrf,
+    config,
+    profiles: profiles,
+    tasks: tasks,
+    permissions: permissions,
+    groups: next,
+    raw: raw,
+  );
+
   Json toSnapshotJson() {
     final rawSessions =
         (raw['sessions'] as List? ?? const []).whereType<Map>().toList()..sort(
@@ -305,6 +318,20 @@ class Group {
   final List<GroupMember> members;
   final int approvedPlanSeq, lastSeq, unread;
   final bool needsYou, merged;
+
+  /// Everything a group row shows; equal signatures need no rebuild.
+  String get signature => [
+    id,
+    title,
+    phase,
+    host,
+    lastSeq,
+    needsYou,
+    merged,
+    unread,
+    updatedAt,
+    for (final m in members) '${m.name}:${m.state}:${m.role}',
+  ].join('|');
   GroupMember? member(String name) =>
       members.where((m) => m.name == name).firstOrNull;
   factory Group.fromJson(Json j) => Group(

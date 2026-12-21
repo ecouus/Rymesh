@@ -10,7 +10,7 @@ import 'chat_screen.dart';
 String nextMemberName(String agent, Iterable<String> taken) {
   final base = agent.toLowerCase().replaceAll(RegExp(r'[^a-z0-9-]'), '-');
   if (!taken.contains(base)) return base;
-  for (var n = 2;; n++) {
+  for (var n = 2; ; n++) {
     if (!taken.contains('$base$n')) return '$base$n';
   }
 }
@@ -20,7 +20,8 @@ class _Draft {
   final String name, agent;
 }
 
-/// Create-group flow: server (current device), directory, members, lead.
+/// Create-group flow: directory, agents, optional title. The first agent
+/// picked leads; the lead and models are changed later in the group settings.
 class GroupCreateScreen extends StatefulWidget {
   const GroupCreateScreen({
     super.key,
@@ -40,11 +41,10 @@ class GroupCreateScreen extends StatefulWidget {
 class _GroupCreateScreenState extends State<GroupCreateScreen> {
   final _title = TextEditingController();
   final _members = <_Draft>[];
-  late String _cwd = (widget.data.config['default_cwd']?.toString().trim() ?? '')
-          .isNotEmpty
+  late String _cwd =
+      (widget.data.config['default_cwd']?.toString().trim() ?? '').isNotEmpty
       ? widget.data.config['default_cwd'].toString().trim()
       : '~';
-  String _host = '';
   bool _busy = false;
   String? _error;
 
@@ -58,15 +58,11 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
     setState(() {
       final name = nextMemberName(agent, _members.map((m) => m.name));
       _members.add(_Draft(name, agent));
-      if (_host.isEmpty) _host = name;
     });
   }
 
   void _remove(_Draft m) {
-    setState(() {
-      _members.remove(m);
-      if (_host == m.name) _host = _members.firstOrNull?.name ?? '';
-    });
+    setState(() => _members.remove(m));
   }
 
   Future<void> _pickDir() async {
@@ -100,11 +96,11 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
         title: _title.text.trim().isEmpty ? _folderName : _title.text.trim(),
         cwd: _cwd,
         members: [
-          for (final m in _members)
+          for (var i = 0; i < _members.length; i++)
             {
-              'name': m.name,
-              'agent': m.agent,
-              'role': m.name == _host ? 'host' : 'member',
+              'name': _members[i].name,
+              'agent': _members[i].agent,
+              'role': i == 0 ? 'host' : 'member',
             },
         ],
         node: widget.node,
@@ -134,7 +130,9 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
             leading: const Icon(Icons.dns_outlined),
             title: Text(S.of(context, 'grpServer')),
             subtitle: Text(
-              widget.node == 'local' ? S.of(context, 'thisConsole') : widget.nodeName,
+              widget.node == 'local'
+                  ? S.of(context, 'thisConsole')
+                  : widget.nodeName,
             ),
           ),
           TextField(
@@ -171,25 +169,13 @@ class _GroupCreateScreenState extends State<GroupCreateScreen> {
                 child: _glyph(context, m.agent),
               ),
               title: Text('@${m.name}'),
-              subtitle: m.name == _host ? Text(S.of(context, 'grpHost')) : null,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    key: Key('host-${m.name}'),
-                    tooltip: S.of(context, 'grpSetHost'),
-                    icon: Icon(
-                      m.name == _host ? Icons.star : Icons.star_border,
-                      color: m.name == _host ? colors.primary : null,
-                    ),
-                    onPressed: () => setState(() => _host = m.name),
-                  ),
-                  IconButton(
-                    key: Key('remove-${m.name}'),
-                    icon: const Icon(Icons.close),
-                    onPressed: () => _remove(m),
-                  ),
-                ],
+              subtitle: identical(m, _members.first)
+                  ? Text(S.of(context, 'grpHost'))
+                  : null,
+              trailing: IconButton(
+                key: Key('remove-${m.name}'),
+                icon: const Icon(Icons.close),
+                onPressed: () => _remove(m),
               ),
             ),
           Text(

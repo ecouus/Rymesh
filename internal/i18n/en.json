@@ -552,6 +552,7 @@
   "不支持的代理协议 %q（支持 http / https / socks5 / socks5h）": "Unsupported proxy scheme %q (supported: http / https / socks5 / socks5h)",
   "不能移除主 Agent": "The host cannot be removed",
   "群设置已更新": "Group settings updated",
+  "模型或推理强度格式不对": "Invalid model or effort",
   "主 Agent 已改为 %s": "Host changed to %s",
   "%s 的模型设置已更新": "%s's model settings updated",
   "%s 必须在 %d 到 %d 之间": "%s must be between %d and %d",

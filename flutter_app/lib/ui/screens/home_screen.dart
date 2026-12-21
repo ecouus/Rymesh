@@ -21,6 +21,9 @@ import 'office_screen.dart';
 import 'terminal_screen.dart';
 import 'settings_screen.dart';
 
+/// How often the home screen refreshes its group list.
+const kGroupRefresh = Duration(seconds: 6);
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.state});
   final AppState state;
@@ -28,7 +31,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Bootstrap? bootstrap;
   List<Node> nodes = [];
   List<String> _agentOrder = [];
@@ -51,6 +54,9 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Json> pendingApprovals = [];
   Timer? approvalTimer;
   Timer? _deviceStatusTimer;
+  Timer? _groupTimer;
+  bool _foreground = true;
+  bool _groupsRefreshing = false;
 
   @override
   void initState() {
@@ -66,6 +72,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     });
     load();
+    WidgetsBinding.instance.addObserver(this);
+    _groupTimer = Timer.periodic(kGroupRefresh, (_) => refreshGroups());
     approvalTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       refreshApprovals();
       if (tabIndex == 1 && current != null) refreshBootstrap(current!);
@@ -74,6 +82,46 @@ class _HomeScreenState extends State<HomeScreen> {
     _deviceStatusTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       refreshDevices();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) unawaited(refreshGroups());
+  }
+
+  /// Polls the group list while the home list is on screen and the app is in
+  /// the foreground; rebuilds only when a visible field changed.
+  Future<void> refreshGroups() async {
+    final node = current;
+    final data = bootstrap;
+    if (!mounted ||
+        !_foreground ||
+        _groupsRefreshing ||
+        loading ||
+        node == null ||
+        data == null ||
+        tabIndex != 0 ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _groupsRefreshing = true;
+    try {
+      final fresh = await widget.state.api!.groups(node: node);
+      if (!mounted || current != node || bootstrap == null) return;
+      final old = bootstrap!.groups;
+      final same =
+          old.length == fresh.length &&
+          [
+            for (var i = 0; i < old.length; i++)
+              old[i].signature == fresh[i].signature,
+          ].every((e) => e);
+      if (!same) setState(() => bootstrap = bootstrap!.withGroups(fresh));
+    } catch (_) {
+      // Keep the list we have; the next tick tries again.
+    } finally {
+      _groupsRefreshing = false;
+    }
   }
 
   void _setLink(NodeLink link) {
@@ -381,6 +429,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _groupTimer?.cancel();
     _pageController.dispose();
     _pageProgress.dispose();
     approvalTimer?.cancel();

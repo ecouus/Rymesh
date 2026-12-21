@@ -9,6 +9,7 @@ import '../strings.dart';
 import '../theme.dart';
 import '../widgets/group_widgets.dart';
 import 'chat_screen.dart';
+import 'group_settings_screen.dart';
 
 /// One group: phase bar, member strip, timeline and composer.
 class GroupScreen extends StatefulWidget {
@@ -42,6 +43,13 @@ class _GroupScreenState extends State<GroupScreen> {
   bool _sending = false;
   Object? _failure;
   int _lastSeq = 0;
+  // Paging: events older than [_centerSeq] sit in the sliver before the
+  // center, so prepending an older page never moves what is on screen.
+  static const _centerKey = ValueKey('group-center-sliver');
+  static const _pageSize = 100;
+  int _centerSeq = 0;
+  bool _hasMore = false;
+  bool _loadingOlder = false;
 
   String get id => group.id;
 
@@ -49,6 +57,7 @@ class _GroupScreenState extends State<GroupScreen> {
   void initState() {
     super.initState();
     _composer.addListener(() => setState(() {}));
+    _scroll.addListener(_onScroll);
     _load();
   }
 
@@ -62,24 +71,22 @@ class _GroupScreenState extends State<GroupScreen> {
 
   Future<void> _load() async {
     try {
-      var after = 0;
-      while (true) {
-        final page = await widget.api.groupEvents(
-          id,
-          after: after,
-          limit: 500,
-          node: widget.node,
-        );
-        _addAll(page.events);
-        if (!page.hasMore || page.events.isEmpty) break;
-        after = page.events.last.seq;
-      }
+      final page = await widget.api.groupEvents(
+        id,
+        limit: _pageSize,
+        node: widget.node,
+      );
+      _events.clear();
+      _addAll(page.events);
+      _centerSeq = page.events.isEmpty ? 0 : page.events.first.seq;
+      _hasMore = page.hasMore && page.events.isNotEmpty;
       if (!mounted) return;
       setState(() {
         _loading = false;
         _failure = null;
       });
       _jumpToEnd();
+      _maybeLoadOlder();
       _listen();
       unawaited(_refreshGroup());
     } catch (error) {
@@ -116,6 +123,41 @@ class _GroupScreenState extends State<GroupScreen> {
     for (final e in events) {
       _events[e.seq] = e;
       if (e.seq > _lastSeq) _lastSeq = e.seq;
+    }
+  }
+
+  void _onScroll() => _maybeLoadOlder();
+
+  void _maybeLoadOlder() {
+    if (!_hasMore || _loadingOlder || _loading || !_scroll.hasClients) return;
+    if (_scroll.position.pixels <= _scroll.position.minScrollExtent + 320) {
+      unawaited(_loadOlder());
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMore || _events.isEmpty) return;
+    final oldest = _events.keys.reduce((a, b) => a < b ? a : b);
+    setState(() => _loadingOlder = true);
+    try {
+      final page = await widget.api.groupEvents(
+        id,
+        before: oldest,
+        limit: _pageSize,
+        node: widget.node,
+      );
+      if (!mounted) return;
+      final fresh = page.events.where((e) => !_events.containsKey(e.seq));
+      setState(() {
+        for (final e in fresh) {
+          _events[e.seq] = e;
+        }
+        _hasMore = page.hasMore && fresh.isNotEmpty;
+        _loadingOlder = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoadOlder());
+    } catch (_) {
+      if (mounted) setState(() => _loadingOlder = false);
     }
   }
 
@@ -215,6 +257,21 @@ class _GroupScreenState extends State<GroupScreen> {
         );
       }
     }
+  }
+
+  Future<void> _openSettings() async {
+    final updated = await Navigator.push<Group>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GroupSettingsScreen(
+          api: widget.api,
+          group: group,
+          node: widget.node,
+          data: widget.data,
+        ),
+      ),
+    );
+    if (updated != null && mounted) setState(() => group = updated);
   }
 
   Future<void> _approve(GroupEvent plan) =>
@@ -390,6 +447,12 @@ class _GroupScreenState extends State<GroupScreen> {
               icon: const Icon(Icons.stop_circle_outlined, size: 18),
               label: Text(S.of(context, 'grpStop')),
             ),
+          IconButton(
+            key: const Key('group-settings'),
+            tooltip: S.of(context, 'grpSettings'),
+            icon: const Icon(Icons.tune),
+            onPressed: _openSettings,
+          ),
           PopupMenuButton<String>(
             key: const Key('group-menu'),
             onSelected: (v) {
@@ -435,23 +498,70 @@ class _GroupScreenState extends State<GroupScreen> {
                       style: TextStyle(color: colors.onSurfaceVariant),
                     ),
                   )
-                : ListView.builder(
-                    key: const Key('group-timeline'),
-                    controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                    itemCount: events.length,
-                    itemBuilder: (c, i) => _eventTile(
-                      c,
-                      events[i],
-                      isLatestPlan: events[i].seq == latestPlan?.seq,
-                      isLatestLimit: events[i].seq == latestLimit?.seq,
-                    ),
-                  ),
+                : _timeline(context, events, latestPlan, latestLimit),
           ),
           _actionBar(context),
           _composerArea(context),
         ],
       ),
+    );
+  }
+
+  Widget _timeline(
+    BuildContext context,
+    List<GroupEvent> events,
+    GroupEvent? latestPlan,
+    GroupEvent? latestLimit,
+  ) {
+    final older = events.where((e) => e.seq < _centerSeq).toList();
+    final current = events.where((e) => e.seq >= _centerSeq).toList();
+    Widget tile(BuildContext c, GroupEvent e) => _eventTile(
+      c,
+      e,
+      isLatestPlan: e.seq == latestPlan?.seq,
+      isLatestLimit: e.seq == latestLimit?.seq,
+    );
+    const pad = EdgeInsets.symmetric(horizontal: 12);
+    return CustomScrollView(
+      key: const Key('group-timeline'),
+      controller: _scroll,
+      center: _centerKey,
+      slivers: [
+        if (_loadingOlder)
+          const SliverToBoxAdapter(
+            key: Key('group-loading-older'),
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 1.6),
+                ),
+              ),
+            ),
+          ),
+        if (older.isNotEmpty)
+          SliverPadding(
+            padding: pad,
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (c, i) => tile(c, older[older.length - 1 - i]),
+                childCount: older.length,
+              ),
+            ),
+          ),
+        SliverPadding(
+          key: _centerKey,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (c, i) => tile(c, current[i]),
+              childCount: current.length,
+            ),
+          ),
+        ),
+      ],
     );
   }
 

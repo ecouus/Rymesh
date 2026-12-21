@@ -5,7 +5,8 @@ import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -676,9 +677,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     if (!await confirm(
-      t('checkUpdate'),
-      '${t('upgradeAvailable')} → $latest\n${t('appUpdateNote')}',
-    ) || !mounted) {
+          t('checkUpdate'),
+          '${t('upgradeAvailable')} → $latest\n${t('appUpdateNote')}',
+        ) ||
+        !mounted) {
       return;
     }
     final progress = ValueNotifier<double?>(null);
@@ -2053,9 +2055,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final isEn = Localizations.localeOf(context).languageCode == 'en';
     final v = raw.trim();
     if (v.isEmpty || v.toLowerCase() == 'auto') {
-      return isEn
-          ? 'Auto (follow system / shell proxy)'
-          : '自动（跟随系统或终端代理）';
+      return isEn ? 'Auto (follow system / shell proxy)' : '自动（跟随系统或终端代理）';
     }
     if (v.toLowerCase() == 'none' ||
         v.toLowerCase() == 'off' ||
@@ -2118,9 +2118,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 option(
                   'none',
                   isEn ? 'Direct (no proxy)' : '不使用代理',
-                  isEn
-                      ? 'Force agents to connect directly'
-                      : '强制直连，不注入任何代理变量',
+                  isEn ? 'Force agents to connect directly' : '强制直连，不注入任何代理变量',
                 ),
                 option(
                   'custom',
@@ -2487,7 +2485,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.system_update_alt, size: 20),
-            onTap: _checkingApp ? null : () => report(() => checkAppUpdate(version)),
+            onTap: _checkingApp
+                ? null
+                : () => report(() => checkAppUpdate(version)),
           ),
           if (uptimeStr != null) ...[div, _info(t('uptime'), uptimeStr)],
         ],

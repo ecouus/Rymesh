@@ -35,6 +35,8 @@ type PatchReq struct {
 	MemberSettings map[string]MemberSettings `json:"member_settings"`
 }
 
+var effortRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
+
 var memberNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
 
 // newMembers validates member requests against the ones already present and
@@ -200,9 +202,13 @@ func (s *Scheduler) Patch(id string, req PatchReq) (*GroupView, error) {
 			newHost = ""
 		}
 	}
-	for name := range req.MemberSettings {
+	for name, ms := range req.MemberSettings {
 		if c.member(strings.ToLower(name)) == nil {
 			return nil, errf(404, "没有这个成员: %s", name)
+		}
+		if (ms.Model != "" && (len(ms.Model) > 120 || strings.HasPrefix(ms.Model, "-"))) ||
+			(ms.Effort != "" && !effortRe.MatchString(ms.Effort)) {
+			return nil, errf(400, "模型或推理强度格式不对")
 		}
 	}
 	if req.Title != nil {

@@ -47,6 +47,7 @@ func TestBuildAgentCommand(t *testing.T) {
 	}
 	args := strings.Join(cmd.Args, " ")
 	for _, want := range []string{"--input-format stream-json", "--output-format stream-json",
+		"--include-partial-messages",
 		"--permission-prompt-tool stdio", "--permission-mode default",
 		"--session-id 11111111-2222-4333-8444-555555555555"} {
 		if !strings.Contains(args, want) {

@@ -41,6 +41,8 @@ type TaskSpec struct {
 	Effort string `json:"effort,omitempty"`
 	// NativeProfile is the CLI profile holding the native session (Hermes).
 	NativeProfile string `json:"native_profile,omitempty"`
+	// Proxy is the node's proxy setting ("auto", "none", or an explicit URL).
+	Proxy string `json:"proxy,omitempty"`
 }
 
 type eventWriter struct {
@@ -252,7 +254,8 @@ func RunTaskMain(taskDir string) int {
 		return 127
 	}
 	cmd.Dir = spec.Cwd
-	cmd.Env = os.Environ()
+	customBin := Agents != nil && Agents.isCustomBinary(spec.Agent)
+	cmd.Env = applyProxyEnv(os.Environ(), spec.Proxy, customBin)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.exit(map[string]any{"code": 127, "reason": "failed", "error": err.Error()})
@@ -487,6 +490,7 @@ func buildAgentCommand(spec TaskSpec, controlDir string) (*exec.Cmd, error) {
 		args := []string{"-p",
 			"--input-format", "stream-json",
 			"--output-format", "stream-json", "--verbose",
+			"--include-partial-messages",
 			"--permission-mode", mode,
 			"--permission-prompt-tool", "stdio",
 		}

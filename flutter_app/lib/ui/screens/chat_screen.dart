@@ -1116,7 +1116,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                       if (olderCount > 0)
                                         SliverPadding(
                                           padding: const EdgeInsets.symmetric(
-                                            horizontal: 18,
+                                            horizontal: 16,
                                           ),
                                           sliver: SliverList(
                                             delegate:
@@ -1131,9 +1131,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                       SliverPadding(
                                         key: _centerSliverKey,
                                         padding: const EdgeInsets.fromLTRB(
-                                          18,
+                                          16,
                                           12,
-                                          18,
+                                          16,
                                           12,
                                         ),
                                         sliver: SliverList(

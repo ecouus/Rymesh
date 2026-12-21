@@ -55,6 +55,10 @@ type Config struct {
 	// app read it; servers keep their messages in Chinese and the page
 	// translates them.
 	Language string `json:"language,omitempty"`
+	// Proxy controls how agent subprocesses inherit proxy settings:
+	// "" or "auto" (default) auto-detects from OS system proxy / shell config,
+	// "none" forces direct connections, or an explicit URL (http://... / socks5h://...).
+	Proxy string `json:"proxy,omitempty"`
 	// HubOnly: this console runs no agents of its own (the phone app); the
 	// device list then has no "local" entry.
 	HubOnly   bool         `json:"hub_only,omitempty"`

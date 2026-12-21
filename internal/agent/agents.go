@@ -99,6 +99,19 @@ func isExecutableFile(path string) bool {
 	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
 }
 
+func (a *AgentSet) isCustomBinary(name string) bool {
+	if envBin := strings.TrimSpace(os.Getenv("RYMESH_" + strings.ToUpper(name) + "_BIN")); isExecutableFile(envBin) {
+		return true
+	}
+	if a.homeDir != "" {
+		override := filepath.Join(a.homeDir, ".config", "rymesh", "agent-bins", name)
+		if isExecutableFile(override) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *AgentSet) lookBinary(name string) (string, error) {
 	// 1. Explicit per-agent environment override (e.g. RYMESH_CLAUDE_BIN).
 	if envBin := strings.TrimSpace(os.Getenv("RYMESH_" + strings.ToUpper(name) + "_BIN")); isExecutableFile(envBin) {
@@ -171,19 +184,46 @@ func (a *AgentSet) detectCodex() AgentInfo {
 				info.AuthDetail = "复用 ~/.codex/auth.json（API key 或 OAuth）"
 			}
 		}
-	} else {
-		info.AuthDetail = "未检测到 ~/.codex/auth.json，请先在服务器上运行 codex login"
 	}
-	// Read only the model key from config.toml; never expose the file.
+	// Read model and custom provider/auth hints from config.toml; never expose the file.
+	hasCustomAuthCfg := false
 	if b, err := os.ReadFile(filepath.Join(a.homeDir, ".codex", "config.toml")); err == nil {
 		sc := bufio.NewScanner(strings.NewReader(string(b)))
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
-			if strings.HasPrefix(line, "model") && strings.Contains(line, "=") && !strings.HasPrefix(line, "model_") {
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if info.Model == "" && strings.HasPrefix(line, "model") && strings.Contains(line, "=") && !strings.HasPrefix(line, "model_") {
 				info.Model = strings.Trim(strings.TrimSpace(strings.SplitN(line, "=", 2)[1]), `"'`)
-				break
+			}
+			if strings.HasPrefix(line, "http_headers") ||
+				strings.HasPrefix(line, "model_provider") ||
+				strings.HasPrefix(line, "bearer_token_env_var") ||
+				strings.HasPrefix(line, "env_key") {
+				hasCustomAuthCfg = true
 			}
 		}
+	}
+	if !info.Authenticated && strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
+		info.Authenticated = true
+		info.AuthDetail = "复用环境变量 OPENAI_API_KEY"
+	}
+	if !info.Authenticated && info.Available {
+		if out, err := RunBrief(6*time.Second, bin, "login", "status"); err == nil {
+			lo := strings.ToLower(out)
+			if strings.Contains(lo, "logged") && !strings.Contains(lo, "not logged") {
+				info.Authenticated = true
+				info.AuthDetail = "codex login status: 已登录"
+			}
+		}
+	}
+	if !info.Authenticated && hasCustomAuthCfg {
+		info.Authenticated = true
+		info.AuthDetail = "复用 ~/.codex/config.toml 中的自定义模型/鉴权配置"
+	}
+	if !info.Authenticated {
+		info.AuthDetail = "未检测到现有认证，请先在服务器上运行 codex login"
 	}
 	return info
 }

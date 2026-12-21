@@ -2012,6 +2012,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             }
           },
         ),
+        ListTile(
+          key: const Key('agent-proxy-tile'),
+          title: Text(
+            Localizations.localeOf(context).languageCode == 'en'
+                ? 'Agent proxy'
+                : 'Agent 代理',
+          ),
+          subtitle: Text(_proxySummary((cfg['proxy'] ?? '').toString())),
+          onTap: () => _editProxy((cfg['proxy'] ?? '').toString()),
+        ),
         GroupCard(
           margin: EdgeInsets.zero,
           children: [
@@ -2038,6 +2048,153 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ],
       _ => serviceInfo(cfg),
     };
+  }
+
+  String _proxySummary(String raw) {
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final v = raw.trim();
+    if (v.isEmpty || v.toLowerCase() == 'auto') {
+      return isEn
+          ? 'Auto (follow system / shell proxy)'
+          : '自动（跟随系统或终端代理）';
+    }
+    if (v.toLowerCase() == 'none' ||
+        v.toLowerCase() == 'off' ||
+        v.toLowerCase() == 'direct') {
+      return isEn ? 'Direct (no proxy)' : '不使用代理（直连）';
+    }
+    return v;
+  }
+
+  Future<void> _editProxy(String current) async {
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final trimmed = current.trim();
+    final lower = trimmed.toLowerCase();
+    String mode = (trimmed.isEmpty || lower == 'auto')
+        ? 'auto'
+        : (lower == 'none' || lower == 'off' || lower == 'direct')
+        ? 'none'
+        : 'custom';
+    final ctrl = TextEditingController(text: mode == 'custom' ? trimmed : '');
+    String? errText;
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) {
+          final colors = Theme.of(ctx).colorScheme;
+          Widget option(String value, String title, String subtitle) {
+            final selected = mode == value;
+            return ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(
+                selected
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+                color: selected ? colors.primary : colors.onSurfaceVariant,
+              ),
+              title: Text(title),
+              subtitle: Text(subtitle),
+              onTap: () => set(() {
+                mode = value;
+                errText = null;
+              }),
+            );
+          }
+
+          return AlertDialog(
+            title: Text(isEn ? 'Agent proxy' : 'Agent 代理'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                option(
+                  'auto',
+                  isEn ? 'Auto' : '自动',
+                  isEn
+                      ? 'Follow OS system proxy or shell config on each task'
+                      : '每次任务自动读取系统代理或终端配置',
+                ),
+                option(
+                  'none',
+                  isEn ? 'Direct (no proxy)' : '不使用代理',
+                  isEn
+                      ? 'Force agents to connect directly'
+                      : '强制直连，不注入任何代理变量',
+                ),
+                option(
+                  'custom',
+                  isEn ? 'Custom proxy URL' : '手动指定代理',
+                  isEn
+                      ? 'Apply a fixed proxy address for this node'
+                      : '为当前节点指定固定代理地址',
+                ),
+                if (mode == 'custom') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: ctrl,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'http://127.0.0.1:7890',
+                      helperText: isEn
+                          ? 'Supports http://, https://, socks5://, socks5h://'
+                          : '支持 http://、https://、socks5://、socks5h://',
+                      errorText: errText,
+                    ),
+                    onChanged: (_) {
+                      if (errText != null) set(() => errText = null);
+                    },
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(S.of(ctx, 'cancel')),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (mode == 'auto') {
+                    Navigator.pop(ctx, '');
+                    return;
+                  }
+                  if (mode == 'none') {
+                    Navigator.pop(ctx, 'none');
+                    return;
+                  }
+                  final v = ctrl.text.trim();
+                  final uri = Uri.tryParse(v);
+                  final okScheme = const {
+                    'http',
+                    'https',
+                    'socks5',
+                    'socks5h',
+                  }.contains(uri?.scheme.toLowerCase());
+                  if (uri == null || !okScheme || uri.host.isEmpty) {
+                    set(
+                      () => errText = isEn
+                          ? 'Enter a valid proxy URL (e.g. http://127.0.0.1:7890)'
+                          : '请填写有效的代理地址（如 http://127.0.0.1:7890）',
+                    );
+                    return;
+                  }
+                  Navigator.pop(ctx, v);
+                },
+                child: Text(S.of(ctx, 'save')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    ctrl.dispose();
+    if (saved == null || !mounted) return;
+    await report(() async {
+      await api.updateSettings({'proxy': saved}, node: widget.state.node);
+      await load();
+    });
   }
 
   List<Widget> _spaced(List<Widget> items) => [

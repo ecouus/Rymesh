@@ -973,6 +973,11 @@ func normalizeClaude(raw any) []normEvent {
 	}
 	typ, _ := m["type"].(string)
 	switch typ {
+	case "rymesh/delta":
+		if txt := util.Str(m["text"]); txt != "" {
+			return []normEvent{{Kind: "assistant_delta", Payload: map[string]any{"text": txt}}}
+		}
+		return nil
 	case "system":
 		sub, _ := m["subtype"].(string)
 		switch sub {

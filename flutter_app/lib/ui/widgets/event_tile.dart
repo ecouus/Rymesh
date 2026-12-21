@@ -235,28 +235,32 @@ class EventTile extends StatelessWidget {
                 styleSheet: MarkdownStyleSheet(
                   p: TextStyle(
                     fontSize: 16,
-                    height: 1.62,
+                    height: 1.56,
                     color: scheme.onSurface,
                   ),
-                  pPadding: const EdgeInsets.only(bottom: 10),
+                  pPadding: const EdgeInsets.only(bottom: 11),
+                  blockSpacing: 8,
                   h1: TextStyle(
                     fontSize: 21,
                     height: 1.35,
                     fontWeight: FontWeight.w700,
                     color: scheme.onSurface,
                   ),
+                  h1Padding: const EdgeInsets.only(top: 10, bottom: 4),
                   h2: TextStyle(
                     fontSize: 18.5,
                     height: 1.38,
                     fontWeight: FontWeight.w700,
                     color: scheme.onSurface,
                   ),
+                  h2Padding: const EdgeInsets.only(top: 10, bottom: 4),
                   h3: TextStyle(
                     fontSize: 16.5,
                     height: 1.4,
                     fontWeight: FontWeight.w600,
                     color: scheme.onSurface,
                   ),
+                  h3Padding: const EdgeInsets.only(top: 8, bottom: 3),
                   strong: TextStyle(
                     fontWeight: FontWeight.w700,
                     color: scheme.onSurface,
@@ -272,10 +276,58 @@ class EventTile extends StatelessWidget {
                     color: scheme.surfaceContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
+                  listIndent: 18,
+                  listBulletPadding: const EdgeInsets.only(right: 6),
                   listBullet: TextStyle(
                     fontSize: 16,
-                    height: 1.6,
+                    height: 1.56,
                     color: scheme.onSurface,
+                  ),
+                  tableHead: TextStyle(
+                    fontSize: 14.5,
+                    height: 1.42,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                  tableBody: TextStyle(
+                    fontSize: 14.5,
+                    height: 1.45,
+                    color: scheme.onSurface,
+                  ),
+                  tableCellsPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  tableBorder: TableBorder(
+                    top: BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.55),
+                      width: 0.7,
+                    ),
+                    bottom: BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.55),
+                      width: 0.7,
+                    ),
+                    horizontalInside: BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.45),
+                      width: 0.7,
+                    ),
+                  ),
+                  blockquotePadding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+                  blockquoteDecoration: BoxDecoration(
+                    border: Border(
+                      left: BorderSide(
+                        color: scheme.outlineVariant,
+                        width: 3,
+                      ),
+                    ),
+                  ),
+                  horizontalRuleDecoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(
+                        color: scheme.outlineVariant.withValues(alpha: 0.55),
+                        width: 0.7,
+                      ),
+                    ),
                   ),
                 ),
               ),

@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,10 @@ type claudeSession struct {
 	mu     sync.Mutex // serialises writes to stdin
 	closed bool
 	seenID string
+	// deltaText accumulates streamed text_delta chunks from --include-partial-messages
+	// so we emit throttled rymesh/delta snapshots instead of logging every token.
+	deltaText strings.Builder
+	lastDelta time.Time
 	// stopped is set when the user chose "deny and stop": Claude then exits
 	// with an error, but the task was cancelled, not failed.
 	stopped atomic.Bool
@@ -111,6 +116,12 @@ func (c *claudeSession) onLine(line []byte) {
 		return
 	case "control_response", "control_cancel_request":
 		return // protocol traffic, not transcript
+	case "stream_event":
+		c.handleStreamEvent(raw)
+		return
+	case "assistant":
+		c.deltaText.Reset()
+		c.lastDelta = time.Time{}
 	}
 	c.w.append(raw)
 	if id := ExtractNativeID(raw); id != "" && id != c.seenID {
@@ -163,4 +174,46 @@ func (c *claudeSession) handleControl(line []byte) {
 	c.send(map[string]any{"type": "control_response", "response": map[string]any{
 		"subtype": "success", "request_id": msg.RequestID, "response": reply}})
 	finishUser(c.control, req.ID, status, message)
+}
+
+func (c *claudeSession) handleStreamEvent(raw map[string]any) {
+	// Skip subagent streams so their tokens do not overwrite the main reply.
+	if util.Str(raw["parent_tool_use_id"]) != "" {
+		return
+	}
+	ev, _ := raw["event"].(map[string]any)
+	if ev == nil {
+		return
+	}
+	switch util.Str(ev["type"]) {
+	case "message_start":
+		c.deltaText.Reset()
+		c.lastDelta = time.Time{}
+	case "content_block_delta":
+		delta, _ := ev["delta"].(map[string]any)
+		if delta == nil || util.Str(delta["type"]) != "text_delta" {
+			return
+		}
+		txt := util.Str(delta["text"])
+		if txt == "" {
+			return
+		}
+		c.deltaText.WriteString(txt)
+		now := time.Now()
+		if c.lastDelta.IsZero() || now.Sub(c.lastDelta) >= 150*time.Millisecond {
+			c.lastDelta = now
+			c.w.append(map[string]any{
+				"type": "rymesh/delta",
+				"text": c.deltaText.String(),
+			})
+		}
+	case "content_block_stop", "message_stop":
+		if c.deltaText.Len() > 0 {
+			c.w.append(map[string]any{
+				"type": "rymesh/delta",
+				"text": c.deltaText.String(),
+			})
+			c.lastDelta = time.Now()
+		}
+	}
 }

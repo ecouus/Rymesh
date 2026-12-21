@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -354,6 +355,7 @@ func (s *Server) configView(cfg *config.Config) map[string]any {
 		"import_history_limit":   cfg.ImportHistoryLimit,
 		"import_exclude_roots":   cfg.ImportExcludeRoots,
 		"task_log_max_bytes":     cfg.TaskLogMaxBytes,
+		"proxy":                  cfg.Proxy,
 	}
 }
 
@@ -422,6 +424,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		DefaultCWD    *string `json:"default_cwd"`
 		MaxConcurrent *int    `json:"max_concurrent"`
 		Language      *string `json:"language"`
+		Proxy         *string `json:"proxy"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		return
@@ -463,6 +466,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Proxy != nil {
+		p, err := normalizeProxySetting(*req.Proxy)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		cfg.Proxy = p
+	}
 	if err := config.SaveConfigFile(s.cfgPath, &cfg); err != nil {
 		writeErr(w, 500, fmt.Sprintf("保存配置失败: %v", err))
 		return
@@ -470,7 +481,28 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	s.publishConfig(&cfg)
 	s.schedule()
 	writeJSON(w, 200, map[string]any{"ok": true, "config": map[string]any{
-		"default_cwd": cfg.DefaultCWD, "max_concurrent": cfg.MaxConcurrent, "language": cfg.Language}})
+		"default_cwd": cfg.DefaultCWD, "max_concurrent": cfg.MaxConcurrent,
+		"language": cfg.Language, "proxy": cfg.Proxy}})
+}
+
+func normalizeProxySetting(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	switch strings.ToLower(v) {
+	case "", "auto":
+		return "", nil
+	case "none", "off", "direct":
+		return "none", nil
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("代理地址无效，请填写如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:7891")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return v, nil
+	default:
+		return "", fmt.Errorf("不支持的代理协议 %q（支持 http / https / socks5 / socks5h）", u.Scheme)
+	}
 }
 
 // handleAgentUpdateCheck reports the installed and latest published version of
@@ -1582,6 +1614,7 @@ func (s *Server) launch(t *store.Task) error {
 		Profile: t.Profile, MaxLogBytes: cfg.TaskLogMaxBytes,
 		PermTimeout: cfg.PermissionTTLMin * 60, RunnerID: util.RandomID(9),
 		Model: settings.Model, Effort: settings.Effort, NativeProfile: sess.NativeProfile,
+		Proxy: cfg.Proxy,
 	}
 	exe, err := os.Executable()
 	if err != nil {

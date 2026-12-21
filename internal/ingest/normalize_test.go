@@ -69,3 +69,14 @@ func TestNormalizeReplyMetrics(t *testing.T) {
 		t.Fatalf("Claude usage = %+v", usage)
 	}
 }
+
+func TestNormalizeClaudeDelta(t *testing.T) {
+	evs := normalizeEvent("claude", map[string]any{"type": "rymesh/delta", "text": "hello"}, "")
+	if len(evs) != 1 || evs[0].Kind != "assistant_delta" {
+		t.Fatalf("unexpected events: %+v", evs)
+	}
+	p, _ := evs[0].Payload.(map[string]any)
+	if p["text"] != "hello" {
+		t.Fatalf("unexpected payload: %+v", p)
+	}
+}

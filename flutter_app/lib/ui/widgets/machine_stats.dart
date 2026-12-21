@@ -428,8 +428,8 @@ class _StatsCard extends StatelessWidget {
             label: 'GPU',
             percent: g.percent!,
             value: _pct(g.percent!),
+            top: g.name,
             sub: [
-              if (g.name.isNotEmpty) g.name,
               if (g.tempC != null) '${g.tempC!.round()}°C',
               if (g.powerW != null) '${g.powerW!.toStringAsFixed(0)} W',
             ].join(' · '),
@@ -485,8 +485,10 @@ class _BarRow extends StatelessWidget {
     required this.percent,
     required this.value,
     this.sub = '',
+    this.top = '',
   });
-  final String label, value, sub;
+  // `top` sits above the bar (a GPU's model), `sub` below it.
+  final String label, value, sub, top;
   final double percent;
 
   @override
@@ -497,6 +499,16 @@ class _BarRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (top.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 58, bottom: 2),
+              child: Text(
+                top,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              ),
+            ),
           Row(
             children: [
               SizedBox(

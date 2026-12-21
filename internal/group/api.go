@@ -140,7 +140,7 @@ func (s *Scheduler) Create(req CreateReq) (*GroupView, error) {
 		return nil, err
 	}
 	sb, _ := json.Marshal(set)
-	g := &store.Group{Title: title, Cwd: cwd, Phase: PhaseDiscuss, Settings: string(sb)}
+	g := &store.Group{Title: title, Cwd: cwd, Phase: PhaseIdle, Settings: string(sb)}
 	for _, m := range mem {
 		if m.Role == "host" {
 			g.Host = m.Name
@@ -339,7 +339,7 @@ func (s *Scheduler) Delete(id string) error {
 	for _, m := range c.mem {
 		sessions = append(sessions, m.SessionID)
 	}
-	for _, t := range c.st.Tasks {
+	for _, t := range c.allTasks() {
 		if t.ExecSession != "" {
 			sessions = append(sessions, t.ExecSession)
 		}
@@ -359,7 +359,7 @@ func (s *Scheduler) cancelAll(c *gctx) {
 	for _, m := range c.mem {
 		ids = append(ids, m.SessionID)
 	}
-	for _, t := range c.st.Tasks {
+	for _, t := range c.allTasks() {
 		if t.ExecSession != "" {
 			ids = append(ids, t.ExecSession)
 		}
@@ -422,8 +422,17 @@ func (s *Scheduler) view(c *gctx) *GroupView {
 	}
 	v := &GroupView{ID: c.g.ID, Title: c.g.Title, Cwd: c.g.Cwd, Phase: c.g.Phase, Host: c.g.Host,
 		Settings: c.set, ApprovedPlanSeq: c.g.ApprovedPlanSeq, LastSeq: s.d.Store.GroupLastSeq(c.g.ID),
-		NeedsYou: c.g.NeedsYou, Merged: c.st.Merged, Unread: s.d.Store.GroupUnread(c.g), CreatedAt: c.g.CreatedAt, UpdatedAt: c.g.UpdatedAt,
+		NeedsYou: c.g.NeedsYou, Merged: c.st.Merged, Round: c.st.Round, PendingBranches: []string{}, Unread: s.d.Store.GroupUnread(c.g), CreatedAt: c.g.CreatedAt, UpdatedAt: c.g.UpdatedAt,
 		Members: []MemberView{}}
+	for _, t := range c.pendingTasks() {
+		v.PendingBranches = append(v.PendingBranches, t.Branch)
+	}
+	for _, t := range c.st.Tasks {
+		v.Progress.Total++
+		if t.Status == tsReported || t.Status == tsPassed {
+			v.Progress.Done++
+		}
+	}
 	for _, m := range c.mem {
 		state := "idle"
 		sts := active[m.Name]
@@ -483,6 +492,9 @@ func (s *Scheduler) Send(id, text, requestID string) (ev *store.GroupEvent, dupl
 	if requestID != "" {
 		meta["request_id"] = requestID
 	}
+	if c.g.Phase == PhaseIdle {
+		s.startRound(c, text)
+	}
 	ev = s.post(c, "msg", "user", "", 0, 0, 0, "", text, meta)
 	if ev.Seq == 0 {
 		return nil, false, errf(500, "保存消息失败")
@@ -538,6 +550,9 @@ type ApproveReq struct {
 	EditedText string `json:"edited_text"`
 	Reject     bool   `json:"reject"`
 	Note       string `json:"note"`
+	// Mode is "execute" (default) or "adopt": adopt ends the round with the
+	// plan as its result, nothing is dispatched.
+	Mode string `json:"mode"`
 }
 
 // Approve is the only way a plan becomes approved: it needs the user's call.
@@ -558,6 +573,13 @@ func (s *Scheduler) Approve(id string, req ApproveReq) (*GroupView, error) {
 	if !req.Reject && req.PlanSeq != plan.Seq {
 		return nil, errf(409, "方案已有新版本（#%d），请刷新后再批准", plan.Seq)
 	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = "execute"
+	}
+	if mode != "execute" && mode != "adopt" {
+		return nil, errf(400, "mode 只能是 adopt 或 execute")
+	}
 	c.g.NeedsYou = false
 	if req.Reject {
 		note := strings.TrimSpace(req.Note)
@@ -575,12 +597,19 @@ func (s *Scheduler) Approve(id string, req ApproveReq) (*GroupView, error) {
 	if t := strings.TrimSpace(req.EditedText); t != "" && t != strings.TrimSpace(plan.Body) {
 		text, edited = t, true
 	}
-	ev := s.post(c, "approve", "user", "", 0, 0, 0, "", text, map[string]any{"approved": true, "plan_seq": plan.Seq, "edited": edited})
+	ev := s.post(c, "approve", "user", "", 0, 0, 0, "", text,
+		map[string]any{"approved": true, "plan_seq": plan.Seq, "edited": edited, "mode": mode})
 	_ = s.d.Store.SetGroupEventRoot(ev.Seq, ev.Seq)
 	c.g.ApprovedPlanSeq = plan.Seq
-	c.st.ExecRoot = ev.Seq
 	c.st.PlanText = text
-	c.st.Tasks = nil
+	if mode == "adopt" {
+		// The plan itself is the result: the round ends here.
+		s.setPhase(c, PhaseIdle)
+		s.save(c)
+		return s.viewOf(id)
+	}
+	c.st.ExecRoot = ev.Seq
+	c.archiveTasks()
 	c.st.Retry = map[string]int{}
 	s.setPhase(c, PhaseExecute)
 	s.deliver(c, dspec{Target: c.g.Host, Sender: "user", Root: ev.Seq, Hop: 1, Purpose: "dispatch"})
@@ -715,14 +744,12 @@ func (s *Scheduler) Merge(id string) (*GroupView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.g.Phase != PhaseDone {
-		return nil, errf(409, "群完成后才能合并")
+	if c.g.Phase != PhaseIdle {
+		return nil, errf(409, "本轮结束后才能合并")
 	}
 	var lines []string
-	for _, t := range c.st.Tasks {
-		if t.Branch != "" {
-			lines = append(lines, pr("merge.line", t.Branch, t.Path, t.Name))
-		}
+	for _, t := range c.pendingTasks() {
+		lines = append(lines, pr("merge.line", t.Branch, t.Path, t.Name))
 	}
 	if len(lines) == 0 {
 		return nil, errf(409, "没有需要合并的分支")

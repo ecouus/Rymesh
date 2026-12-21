@@ -14,7 +14,7 @@ func twoMembers() []MemberReq {
 func TestDiscussionFlowAndPlan(t *testing.T) {
 	w := newWorld(t)
 	g := w.newGroup(twoMembers()...)
-	if g.Host != "claude" || len(g.Members) != 2 || g.Members[1].Name != "codex" || g.Phase != PhaseDiscuss {
+	if g.Host != "claude" || len(g.Members) != 2 || g.Members[1].Name != "codex" || g.Phase != PhaseIdle {
 		t.Fatalf("group = %+v", g)
 	}
 	w.script = func(w *world, m, p string, _ *store.Task) string {
@@ -321,7 +321,7 @@ func TestFailedTaskStopsPropagationAndFlagsUser(t *testing.T) {
 	}
 	// handling the end twice must not duplicate the note
 	w.s.OnTaskEnd(id)
-	if n := len(kinds(w.events(g.ID), "system")); n != 1 {
+	if n := len(kinds(w.events(g.ID), "system")); n != 2 { // round_started + failed
 		t.Fatalf("system events = %d", n)
 	}
 }

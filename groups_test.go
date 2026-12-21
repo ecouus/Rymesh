@@ -145,7 +145,7 @@ func TestGroupAPIFlow(t *testing.T) {
 	g := r["group"].(map[string]any)
 	id := g["id"].(string)
 	mem := g["members"].([]any)
-	if g["phase"] != "discuss" || g["host"] != "claude" || len(mem) != 2 || mem[0].(map[string]any)["state"] != "idle" ||
+	if g["phase"] != "idle" || g["host"] != "claude" || len(mem) != 2 || mem[0].(map[string]any)["state"] != "idle" ||
 		g["settings"].(map[string]any)["max_hops"].(float64) != 3 {
 		t.Fatalf("group json = %v", g)
 	}
@@ -237,7 +237,7 @@ func TestGroupAPIFlow(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("approve: %d %v", code, r)
 	}
-	g = h.waitPhase(id, "done")
+	g = h.waitPhase(id, "idle")
 	if g["approved_plan_seq"] != plan["seq"] {
 		t.Fatalf("approved_plan_seq = %v", g["approved_plan_seq"])
 	}

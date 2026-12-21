@@ -272,6 +272,7 @@ func (s *Store) migrate() error {
 	for _, c := range []struct{ table, column, def string }{
 		{"permissions", "kind", `TEXT NOT NULL DEFAULT 'permission'`},
 		{"permissions", "detail", `TEXT NOT NULL DEFAULT ''`},
+		{"group_events", "round", `INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := s.addColumn(c.table, c.column, c.def); err != nil {
 			return err

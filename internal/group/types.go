@@ -13,8 +13,11 @@ const (
 	PhaseAwaitingApproval = "awaiting_approval"
 	PhaseExecute          = "execute"
 	PhaseReview           = "review"
-	PhaseDone             = "done"
-	PhasePaused           = "paused"
+	// PhaseIdle is the resting state between rounds. Old data may still say
+	// "done"; load turns that into idle.
+	PhaseIdle   = "idle"
+	phaseLegacy = "done"
+	PhasePaused = "paused"
 )
 
 // Settings are the group's limits (design §8) and its execution profile.
@@ -159,6 +162,7 @@ type ExecTask struct {
 	Report      string   `json:"report,omitempty"`
 	DiffStat    string   `json:"diff_stat,omitempty"`
 	Resume      bool     `json:"resume,omitempty"` // restart an interrupted/failed run
+	Round       int      `json:"round,omitempty"`
 }
 
 type deferred struct {
@@ -195,6 +199,8 @@ type State struct {
 	NoGitNotice  bool                 `json:"no_git_notice,omitempty"`
 	WorktreeSeen bool                 `json:"worktree_seen,omitempty"`
 	Merged       bool                 `json:"merged,omitempty"` // cleanup after merge removed every worktree
+	Round        int                  `json:"round,omitempty"`  // current (or last) round, 1-based
+	Old          []*ExecTask          `json:"old,omitempty"`    // tasks of earlier rounds (kept for unmerged branches)
 }
 
 func parseState(raw string) *State {
@@ -248,6 +254,13 @@ type MemberView struct {
 	State     string         `json:"state"`
 }
 
+// Progress counts the executor tasks of the current round that handed in
+// their report (done) out of all of them (total).
+type Progress struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
+}
+
 type GroupView struct {
 	ID              string       `json:"id"`
 	Title           string       `json:"title"`
@@ -260,6 +273,9 @@ type GroupView struct {
 	LastSeq         int64        `json:"last_seq"`
 	NeedsYou        bool         `json:"needs_you"`
 	Merged          bool         `json:"merged"`
+	Round           int          `json:"round"`
+	PendingBranches []string     `json:"pending_branches"`
+	Progress        Progress     `json:"progress"`
 	Unread          int          `json:"unread"`
 	CreatedAt       string       `json:"created_at"`
 	UpdatedAt       string       `json:"updated_at"`

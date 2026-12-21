@@ -50,7 +50,8 @@ var groupSchema = []string{
 		task_id TEXT NOT NULL DEFAULT '',
 		body TEXT NOT NULL DEFAULT '',
 		meta TEXT NOT NULL DEFAULT '{}',
-		ts TEXT NOT NULL
+		ts TEXT NOT NULL,
+		round INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS group_events_idx ON group_events(group_id, seq)`,
 	`CREATE INDEX IF NOT EXISTS group_events_task ON group_events(task_id) WHERE task_id <> ''`,
@@ -96,6 +97,9 @@ type GroupEvent struct {
 	Body    string          `json:"body"`
 	Meta    json.RawMessage `json:"meta"`
 	TS      string          `json:"ts"`
+	// Round is the round (1, 2, …) the event belongs to; 0 for events from
+	// before rounds existed.
+	Round int `json:"round"`
 }
 
 const groupCols = `id,title,cwd,phase,host,settings,approved_plan_seq,created_at,updated_at,needs_you,read_seq,state`
@@ -284,8 +288,8 @@ func (s *Store) InsertGroupEvent(e *GroupEvent) (inserted bool, err error) {
 		meta = "{}"
 	}
 	res, err := s.DB.Exec(`INSERT OR IGNORE INTO group_events
-		(group_id,kind,root,sender,target,hop,depth,task_id,body,meta,ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		e.GroupID, e.Kind, e.Root, e.Sender, e.Target, e.Hop, e.Depth, e.TaskID, e.Body, meta, e.TS)
+		(group_id,kind,root,sender,target,hop,depth,task_id,body,meta,ts,round) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.GroupID, e.Kind, e.Root, e.Sender, e.Target, e.Hop, e.Depth, e.TaskID, e.Body, meta, e.TS, e.Round)
 	if err != nil {
 		return false, err
 	}
@@ -309,13 +313,13 @@ func (s *Store) SetGroupEventMeta(seq int64, meta string) error {
 	return err
 }
 
-const groupEventCols = `seq,group_id,kind,root,sender,target,hop,depth,task_id,body,meta,ts`
+const groupEventCols = `seq,group_id,kind,root,sender,target,hop,depth,task_id,body,meta,ts,round`
 
 func scanGroupEvent(r rowScanner) (*GroupEvent, error) {
 	var e GroupEvent
 	var meta string
 	if err := r.Scan(&e.Seq, &e.GroupID, &e.Kind, &e.Root, &e.Sender, &e.Target, &e.Hop, &e.Depth,
-		&e.TaskID, &e.Body, &meta, &e.TS); err != nil {
+		&e.TaskID, &e.Body, &meta, &e.TS, &e.Round); err != nil {
 		return nil, err
 	}
 	e.Meta = json.RawMessage(defaultJSON(meta))
@@ -407,7 +411,8 @@ func (s *Store) GroupUnread(g *Group) int {
 	var n int
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM group_events WHERE group_id=? AND seq>?
 		AND sender<>'user' AND kind IN ('msg','plan','report','review','system')
-		AND NOT (kind='msg' AND meta LIKE '%"quiet":true%')`, g.ID, g.ReadSeq).Scan(&n)
+		AND NOT (kind='msg' AND meta LIKE '%"quiet":true%')
+		AND NOT (kind='system' AND meta LIKE '%"code":"round_started"%')`, g.ID, g.ReadSeq).Scan(&n)
 	return n
 }
 

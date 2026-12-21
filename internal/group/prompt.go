@@ -51,7 +51,11 @@ func historyLines(evs []*store.GroupEvent, self string) string {
 			lines = append(lines, pr("hist.plan", e.Seq, body))
 		case "approve":
 			if ok, _ := meta["approved"].(bool); ok {
-				lines = append(lines, pr("hist.approved", body))
+				if mstr(meta, "mode") == "adopt" {
+					lines = append(lines, pr("hist.adopted", body))
+				} else {
+					lines = append(lines, pr("hist.approved", body))
+				}
 			} else {
 				lines = append(lines, pr("hist.rejected", body))
 			}
@@ -134,6 +138,9 @@ func (s *Scheduler) wakePrompt(c *gctx, m *store.GroupMember, since int64, hop i
 		b.WriteString(pr("you.are", c.memberLabel(m)) + "\n\n")
 	}
 	head := pr("head", c.g.Title, phaseLabel(c.g.Phase))
+	if c.st.Round > 0 {
+		head += pr("head.round", c.st.Round)
+	}
 	if hop > 0 && c.g.Phase == PhaseDiscuss {
 		head += pr("head.hop", hop)
 	}

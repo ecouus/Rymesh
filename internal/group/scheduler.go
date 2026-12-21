@@ -98,7 +98,50 @@ func (s *Scheduler) load(id string) (*gctx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gctx{g: g, mem: mem, st: parseState(g.State), set: parseSettings(g.Settings)}, nil
+	c := &gctx{g: g, mem: mem, st: parseState(g.State), set: parseSettings(g.Settings)}
+	// "done" was the resting state before rounds existed.
+	if c.g.Phase == phaseLegacy {
+		c.g.Phase = PhaseIdle
+	}
+	if c.st.PrevPhase == phaseLegacy {
+		c.st.PrevPhase = PhaseIdle
+	}
+	return c, nil
+}
+
+// allTasks lists the tasks of earlier rounds and of the current one.
+func (c *gctx) allTasks() []*ExecTask {
+	return append(append([]*ExecTask{}, c.st.Old...), c.st.Tasks...)
+}
+
+// pendingTasks are the executor tasks whose branch is not merged yet: those of
+// earlier rounds, and the current round's once the group is idle.
+func (c *gctx) pendingTasks() []*ExecTask {
+	var out []*ExecTask
+	for _, t := range c.st.Old {
+		if t.Branch != "" {
+			out = append(out, t)
+		}
+	}
+	if c.g.Phase == PhaseIdle {
+		for _, t := range c.st.Tasks {
+			if t.Branch != "" {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// archiveTasks moves the round's tasks into the history (unmerged branches
+// must stay known); the bulky text is dropped.
+func (c *gctx) archiveTasks() {
+	for _, t := range c.st.Tasks {
+		cp := *t
+		cp.Report, cp.DiffStat, cp.Children = "", "", nil
+		c.st.Old = append(c.st.Old, &cp)
+	}
+	c.st.Tasks = nil
 }
 
 func (s *Scheduler) save(c *gctx) {
@@ -115,7 +158,7 @@ func (s *Scheduler) post(c *gctx, kind, sender, target string, root int64, hop, 
 		mb = []byte("{}")
 	}
 	e := &store.GroupEvent{GroupID: c.g.ID, Kind: kind, Root: root, Sender: sender, Target: target,
-		Hop: hop, Depth: depth, TaskID: taskID, Body: body, Meta: mb}
+		Hop: hop, Depth: depth, TaskID: taskID, Body: body, Meta: mb, Round: c.st.Round}
 	if _, err := s.d.Store.InsertGroupEvent(e); err != nil {
 		s.d.Log.Printf("group %s: post %s: %v", c.g.ID, kind, err)
 	}
@@ -132,6 +175,25 @@ func (s *Scheduler) system(c *gctx, code, body string, needsYou bool, taskID str
 	if needsYou {
 		c.g.NeedsYou = true
 	}
+}
+
+// startRound opens a new round for a user message that arrives while the
+// group is idle: numbering, a divider event, a note about branches left over,
+// and fresh per-round counters. Member sessions are untouched (they keep their
+// memory); executor sessions and worktrees are made per round.
+func (s *Scheduler) startRound(c *gctx, text string) {
+	pend := c.pendingTasks()
+	c.archiveTasks()
+	c.st.Round++
+	c.st.Retry = map[string]int{}
+	c.st.ExecRoot, c.st.PlanText = 0, ""
+	title := store.TruncateTitle(text, 30)
+	s.system(c, "round_started", title, false, "", map[string]any{"round": c.st.Round, "title": title})
+	if len(pend) > 0 {
+		s.system(c, "pending_branches", fmt.Sprintf("上一轮还有 %d 个分支没合并，新一轮基于当前分支开始", len(pend)),
+			false, "", map[string]any{"count": len(pend)})
+	}
+	s.setPhase(c, PhaseDiscuss)
 }
 
 func (s *Scheduler) setPhase(c *gctx, to string) {
@@ -180,7 +242,7 @@ func (s *Scheduler) deliver(c *gctx, d dspec) (*store.GroupEvent, bool) {
 	}
 	mb, _ := json.Marshal(meta)
 	ev := &store.GroupEvent{GroupID: c.g.ID, Kind: d.Kind, Root: d.Root, Sender: d.Sender, Target: d.Target,
-		Hop: d.Hop, Depth: d.Depth, Body: d.Body, Meta: mb}
+		Hop: d.Hop, Depth: d.Depth, Body: d.Body, Meta: mb, Round: c.st.Round}
 	ok, err := s.d.Store.InsertGroupEvent(ev)
 	if err != nil {
 		s.d.Log.Printf("group %s: deliver: %v", c.g.ID, err)
@@ -618,7 +680,7 @@ func (s *Scheduler) addAssigns(c *gctx, assigner, parent string, depth int, as [
 	batch := 0
 	for _, a := range as {
 		t := &ExecTask{Name: s.uniqueName(c, a.Name, a.To), Member: a.To, Parent: parent, Assigner: assigner,
-			Depth: depth, Task: strings.TrimSpace(a.Task), Want: a.Worktree, Status: tsQueued}
+			Depth: depth, Task: strings.TrimSpace(a.Task), Want: a.Worktree, Status: tsQueued, Round: c.st.Round}
 		c.st.Tasks = append(c.st.Tasks, t)
 		if p := c.st.task(parent); p != nil {
 			p.Children = append(p.Children, t.Name)
@@ -689,7 +751,11 @@ func (s *Scheduler) startTask(c *gctx, t *ExecTask, willRun int, isGit bool) {
 	if t.ExecSession == "" {
 		useWT := isGit && (t.Want == "new" || willRun >= 2)
 		if useWT {
-			wi, err := addWorktree(c.g.Cwd, c.g.ID, t.Name)
+			wname := t.Name
+			if c.st.Round > 0 {
+				wname = fmt.Sprintf("r%d-%s", c.st.Round, t.Name)
+			}
+			wi, err := addWorktree(c.g.Cwd, c.g.ID, wname)
 			if err != nil {
 				t.Status = tsFailed
 				s.system(c, "worktree_failed", fmt.Sprintf("建独立副本失败（%s）：%v", t.Name, err), true, "", nil)
@@ -943,7 +1009,8 @@ func containsTask(ts []*ExecTask, t *ExecTask) bool {
 	return false
 }
 
-// finish ends the group after every review passed.
+// finish ends the round after every review passed: the group rests (idle)
+// until the user starts the next round.
 func (s *Scheduler) finish(c *gctx, ev *store.GroupEvent, text string) {
 	var branches []string
 	for _, t := range c.st.Tasks {
@@ -955,8 +1022,8 @@ func (s *Scheduler) finish(c *gctx, ev *store.GroupEvent, text string) {
 		s.post(c, "msg", ev.Target, "", ev.Root, ev.Hop, ev.Depth, ev.TaskID, summary, nil)
 	}
 	c.st.Merged = false
-	s.setPhase(c, PhaseDone)
-	body := "全部任务审查通过，群已完成。"
+	s.setPhase(c, PhaseIdle)
+	body := "全部任务审查通过，本轮结束。"
 	if len(branches) > 0 {
 		body += fmt.Sprintf("各分支：%s。点「合并」交给主 Agent 合并。", strings.Join(branches, "、"))
 	}
@@ -993,7 +1060,7 @@ func (s *Scheduler) mergeReply(c *gctx, ev *store.GroupEvent, text string) {
 
 func (s *Scheduler) cleanupMerged(c *gctx) {
 	var cleaned []string
-	for _, t := range c.st.Tasks {
+	for _, t := range c.allTasks() {
 		if t.Branch == "" || t.Path == "" {
 			continue
 		}
@@ -1008,7 +1075,7 @@ func (s *Scheduler) cleanupMerged(c *gctx) {
 		t.Path, t.Branch = "", ""
 	}
 	left := false
-	for _, t := range c.st.Tasks {
+	for _, t := range c.allTasks() {
 		if t.Branch != "" {
 			left = true
 		}
@@ -1023,7 +1090,7 @@ func (s *Scheduler) cleanupMerged(c *gctx) {
 
 // removeAllWorktrees force-removes every worktree of the group (deletion).
 func (s *Scheduler) removeAllWorktrees(c *gctx) {
-	for _, t := range c.st.Tasks {
+	for _, t := range c.allTasks() {
 		if t.Path == "" && t.Branch == "" {
 			continue
 		}

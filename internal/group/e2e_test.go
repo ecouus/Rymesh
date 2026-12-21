@@ -53,7 +53,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 			if name == "api" {
 				apiPrompts = append(apiPrompts, p)
 				// The worktree is its own directory under the project.
-				if !strings.Contains(task.Cwd, filepath.Join(".rymesh", "worktrees", g.ID, "api")) {
+				if !strings.Contains(task.Cwd, filepath.Join(".rymesh", "worktrees", g.ID, "r1-api")) {
 					t.Errorf("api cwd = %s", task.Cwd)
 				}
 			}
@@ -70,7 +70,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 		case m == "codex":
 			return "我建议用 JWT。@claude 你看呢"
 		case m == "claude" && strings.Contains(p, "合并"):
-			for _, br := range []string{"rymesh/" + g.ID + "/api"} {
+			for _, br := range []string{"rymesh/" + g.ID + "/r1-api"} {
 				gitOut(t, w.cwd, "merge", "--no-edit", br)
 			}
 			return "已合并"
@@ -100,8 +100,8 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 		t.Fatalf("assigns = %d", len(assigns))
 	}
 	api := metaMap(assigns[0].Meta)
-	wantPath := filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "api")
-	if mstr(api, "worktree_path") != wantPath || mstr(api, "branch") != "rymesh/"+g.ID+"/api" || mstr(api, "exec_session_id") == "" {
+	wantPath := filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "r1-api")
+	if mstr(api, "worktree_path") != wantPath || mstr(api, "branch") != "rymesh/"+g.ID+"/r1-api" || mstr(api, "exec_session_id") == "" {
 		t.Fatalf("api assign meta = %v", api)
 	}
 	ui := metaMap(assigns[1].Meta)
@@ -130,7 +130,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 		t.Fatalf("rework prompt = %v", apiPrompts)
 	}
 	v, _ := w.s.View(g.ID)
-	if v.Phase != PhaseDone || !v.NeedsYou || v.ApprovedPlanSeq != plan.Seq {
+	if v.Phase != PhaseIdle || !v.NeedsYou || v.ApprovedPlanSeq != plan.Seq {
 		t.Fatalf("final = %+v", v)
 	}
 	done := hasSys(evs, "done")
@@ -141,7 +141,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 	for _, e := range kinds(evs, "phase") {
 		phases = append(phases, mstr(metaMap(e.Meta), "to"))
 	}
-	if got := strings.Join(phases, ","); got != "awaiting_approval,execute,review,execute,review,done" {
+	if got := strings.Join(phases, ","); got != "discuss,awaiting_approval,execute,review,execute,review,idle" {
 		t.Fatalf("phases = %s", got)
 	}
 
@@ -153,14 +153,14 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 	if _, err := os.Stat(wantPath); !os.IsNotExist(err) {
 		t.Fatalf("merged worktree should be removed: %v", err)
 	}
-	if out := gitOut(t, w.cwd, "branch", "--list", "rymesh/"+g.ID+"/api"); out != "" {
+	if out := gitOut(t, w.cwd, "branch", "--list", "rymesh/"+g.ID+"/r1-api"); out != "" {
 		t.Fatalf("merged branch should be deleted: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(w.cwd, "api.txt")); err != nil {
 		t.Fatal("api.txt should be merged into the project")
 	}
 	// ui was never merged (the host only merged api): its worktree stays.
-	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "ui")); err != nil {
+	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "r1-ui")); err != nil {
 		t.Fatalf("unmerged worktree must stay: %v", err)
 	}
 	if v, _ := w.s.View(g.ID); v.Merged {
@@ -170,7 +170,7 @@ func TestEndToEndWorktreesAndRework(t *testing.T) {
 	if err := w.s.Delete(g.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "ui")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh", "worktrees", g.ID, "r1-ui")); !os.IsNotExist(err) {
 		t.Fatal("delete must remove worktrees")
 	}
 	if out := gitOut(t, w.cwd, "branch", "--list", "rymesh/*"); out != "" {
@@ -224,7 +224,7 @@ func TestSingleExecutorMaySkipWorktree(t *testing.T) {
 	}
 	approveAndDispatch(t, w, g)
 	w.run(g.ID)
-	if v, _ := w.s.View(g.ID); v.Phase != PhaseDone {
+	if v, _ := w.s.View(g.ID); v.Phase != PhaseIdle {
 		t.Fatalf("phase = %s", v.Phase)
 	}
 	if _, err := os.Stat(filepath.Join(w.cwd, ".rymesh")); !os.IsNotExist(err) {
@@ -269,7 +269,7 @@ func TestNonGitRunsExecutorsOneAtATime(t *testing.T) {
 			t.Fatal("no worktree outside git")
 		}
 	}
-	if v, _ := w.s.View(g.ID); v.Phase != PhaseDone {
+	if v, _ := w.s.View(g.ID); v.Phase != PhaseIdle {
 		t.Fatalf("phase = %s", v.Phase)
 	}
 }
@@ -321,7 +321,7 @@ func TestMaxParallelQueuesAndSubAssign(t *testing.T) {
 			t.Fatalf("leaf report target = %s", r.Target)
 		}
 	}
-	if v, _ := w.s.View(g.ID); v.Phase != PhaseDone {
+	if v, _ := w.s.View(g.ID); v.Phase != PhaseIdle {
 		t.Fatalf("phase = %s", v.Phase)
 	}
 	// with max_parallel 1 and a git repo, tasks run one at a time: so a lone

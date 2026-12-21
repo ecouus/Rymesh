@@ -389,6 +389,11 @@ class RymeshApi {
     node: node,
   );
 
+  /// The machine's live hardware numbers. A device older than this feature
+  /// answers 404 (surfaced as an [HttpException] mentioning it).
+  Future<MachineStats> machineStats({String node = 'local'}) async =>
+      MachineStats.fromJson(await _request('GET', '/api/stats', node: node));
+
   Future<Json> files(String path, {String node = 'local'}) => _request(
     'GET',
     '/api/files?path=${Uri.encodeQueryComponent(path)}',

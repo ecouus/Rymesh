@@ -18,6 +18,7 @@ import '../../api/models.dart';
 import '../../state/transcript.dart';
 import '../strings.dart';
 import '../widgets/event_tile.dart';
+import '../widgets/machine_stats.dart';
 import 'terminal_screen.dart';
 import 'files_screen.dart';
 
@@ -129,9 +130,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return session.title.isEmpty ? agent : session.title;
   }
 
+  late final MachineStatsController stats = MachineStatsController(
+    api: widget.api,
+    node: widget.node,
+  );
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      stats.setForeground(state == AppLifecycleState.resumed);
+
   @override
   void initState() {
     super.initState();
+    unawaited(stats.restore());
     _nodeStatusTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
       try {
         final listing = await widget.api.nodes(fast: false);
@@ -832,6 +843,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    stats.dispose();
     _nodeStatusTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_stopSpeech());
@@ -963,6 +975,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               onPressed: openTerminal,
             ),
             _headerAction(
+              key: const Key('chat-stats-button'),
+              tooltip: S.chat(c, '状态'),
+              icon: Icons.speed,
+              onPressed: stats.toggleExpanded,
+            ),
+            _headerAction(
               key: const Key('chat-files-button'),
               tooltip: S.chat(c, '浏览文件'),
               icon: Icons.folder_open,
@@ -978,7 +996,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             const SizedBox(width: 6),
           ],
         ),
-        body: Column(
+        body: MachineStatsHost(
+          controller: stats,
+          child: Column(
           children: [
             if (pending.isNotEmpty)
               Expanded(
@@ -1273,7 +1293,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
               ),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -1783,8 +1803,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  void openTerminal() => Navigator.push(
-    context,
+  /// Opens another screen over the chat; the stats poll rests meanwhile.
+  Future<void> _pushAway(Route<void> route) {
+    stats.setForeground(false);
+    return Navigator.push(context, route).whenComplete(() {
+      if (mounted) stats.setForeground(true);
+    });
+  }
+
+  void openTerminal() => _pushAway(
     MaterialPageRoute<void>(
       builder: (_) => TerminalScreen(
         api: widget.api,
@@ -1795,8 +1822,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ),
   );
 
-  void openFiles() => Navigator.push(
-    context,
+  void openFiles() => _pushAway(
     MaterialPageRoute<void>(
       builder: (_) =>
           FilesScreen(api: widget.api, node: widget.node, initialPath: cwd),

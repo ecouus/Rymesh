@@ -189,6 +189,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/keys/{id}", s.authed(s.handleDeleteKey))
 	m.HandleFunc("POST /api/vault/export", s.authed(s.handleVaultExport))
 	m.HandleFunc("POST /api/vault/import", s.authed(s.handleVaultImport))
+	m.HandleFunc("GET /api/stats", s.authed(s.handleStats))
 	m.HandleFunc("GET /api/files", s.authed(s.handleFilesList))
 	m.HandleFunc("GET /api/files/download", s.authed(s.handleFilesDownload))
 	m.HandleFunc("POST /api/files/upload", s.authed(s.handleFilesUpload))

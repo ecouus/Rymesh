@@ -1,0 +1,14 @@
+Rymesh
+Copyright (c) the Rymesh authors. Licensed under AGPL-3.0 (see LICENSE).
+
+This product includes software adapted from other projects:
+
+herdr-powertools, "machine-stats" mod
+  Copyright 2026 Stefano Ginella
+  Licensed under the Apache License, Version 2.0
+  https://github.com/stefanoginella/herdr-powertools
+  Used in: internal/sysstats (the way CPU, memory, swap, disk, GPU, uptime,
+  temperature and power are read on macOS and Linux, and its edge cases for
+  hung network mounts and APFS volumes). The code was rewritten from sh/JavaScript
+  to Go and modified.
+  The full license text is in third_party/licenses/herdr-powertools-APACHE-2.0.txt.

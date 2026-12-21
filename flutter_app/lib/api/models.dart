@@ -215,5 +215,129 @@ class Bootstrap {
   );
 }
 
+double? _num(dynamic v) => v is num ? v.toDouble() : null;
+
+/// Used and total bytes of memory, swap or a disk (a disk also has [label]).
+class UsageBar {
+  const UsageBar(this.used, this.total, this.percent, {this.label = ''});
+  final double used, total, percent;
+  final String label;
+
+  static UsageBar? from(dynamic v, {String labelKey = 'path'}) {
+    if (v is! Map) return null;
+    final total = _num(v['total']);
+    if (total == null || total <= 0) return null;
+    final used = _num(v['used']) ?? 0;
+    return UsageBar(
+      used,
+      total,
+      _num(v['percent']) ?? 100 * used / total,
+      label: v[labelKey]?.toString() ?? '',
+    );
+  }
+}
+
+class GpuStats {
+  const GpuStats({
+    this.name = '',
+    this.percent,
+    this.tempC,
+    this.powerW,
+    this.mhz,
+    this.vramUsed,
+    this.vramTotal,
+  });
+  final String name;
+  final double? percent, tempC, powerW, mhz, vramUsed, vramTotal;
+
+  double? get vramPercent =>
+      vramTotal != null && vramTotal! > 0 && vramUsed != null
+      ? 100 * vramUsed! / vramTotal!
+      : null;
+
+  factory GpuStats.fromJson(Json j) => GpuStats(
+    name: j['name']?.toString() ?? '',
+    percent: _num(j['percent']),
+    tempC: _num(j['temp_c']),
+    powerW: _num(j['power_w']),
+    mhz: _num(j['mhz']),
+    vramUsed: _num(j['vram_used']),
+    vramTotal: _num(j['vram_total']),
+  );
+}
+
+/// One reading of a machine's hardware, from `GET /api/stats`. A value the
+/// machine cannot tell is null (never a fake zero).
+class MachineStats {
+  const MachineStats({
+    this.time = 0,
+    this.os = '',
+    this.hostname = '',
+    this.supported = true,
+    this.error = '',
+    this.cpuName = '',
+    this.cpuPercent,
+    this.cpuCores = const [],
+    this.cpuTempC,
+    this.cpuPowerW,
+    this.mem,
+    this.swap,
+    this.disks = const [],
+    this.gpus = const [],
+    this.uptime,
+    this.powerW,
+  });
+  final int time;
+  final String os, hostname, error, cpuName;
+  final bool supported;
+  final double? cpuPercent, cpuTempC, cpuPowerW, powerW;
+  final List<double> cpuCores;
+  final UsageBar? mem, swap;
+  final List<UsageBar> disks;
+  final List<GpuStats> gpus;
+  final int? uptime;
+
+  /// The highest GPU load, for the one-line strip.
+  double? get gpuPercent {
+    double? best;
+    for (final g in gpus) {
+      if (g.percent != null && (best == null || g.percent! > best)) {
+        best = g.percent;
+      }
+    }
+    return best;
+  }
+
+  factory MachineStats.fromJson(Json j) {
+    final cpu = j['cpu'] is Map
+        ? Json.from(j['cpu'] as Map)
+        : const <String, dynamic>{};
+    return MachineStats(
+      time: (j['time'] as num?)?.toInt() ?? 0,
+      os: j['os']?.toString() ?? '',
+      hostname: j['hostname']?.toString() ?? '',
+      supported: j['supported'] != false,
+      error: j['error']?.toString() ?? '',
+      cpuName: cpu['name']?.toString() ?? '',
+      cpuPercent: _num(cpu['percent']),
+      cpuCores: [
+        for (final c in cpu['cores'] as List? ?? const [])
+          if (c is num) c.toDouble(),
+      ],
+      cpuTempC: _num(cpu['temp_c']),
+      cpuPowerW: _num(cpu['power_w']),
+      mem: UsageBar.from(j['mem']),
+      swap: UsageBar.from(j['swap']),
+      disks: [
+        for (final d in j['disks'] as List? ?? const [])
+          if (UsageBar.from(d) case final bar?) bar,
+      ],
+      gpus: _list(j['gpus'], GpuStats.fromJson),
+      uptime: (j['uptime'] as num?)?.toInt(),
+      powerW: _num(j['power_w']),
+    );
+  }
+}
+
 List<T> _list<T>(dynamic v, T Function(Json) parse) =>
     (v as List? ?? const []).map((e) => parse(Json.from(e as Map))).toList();

@@ -646,6 +646,36 @@ void main() {
     await dispose(tester);
   });
 
+  testWidgets(
+    'two members fit next to the title and use their own mention icons',
+    (tester) async {
+      await pumpGroup(tester, Fake([]), size: const Size(360, 800));
+      final stack = find.byKey(const Key('group-avatar-stack'));
+      expect(
+        find.descendant(of: stack, matching: find.byType(Image)),
+        findsNWidgets(2),
+      );
+      expect(find.byKey(const Key('stack-more')), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('Auth work')).dx -
+            tester.getTopRight(stack).dx,
+        8,
+      );
+
+      for (final agent in ['claude', 'codex']) {
+        final icon = find.descendant(
+          of: find.byKey(Key('mention-$agent')),
+          matching: find.byType(Image),
+        );
+        expect(
+          (tester.widget<Image>(icon).image as AssetImage).assetName,
+          'assets/agents/$agent.png',
+        );
+      }
+      await dispose(tester);
+    },
+  );
+
   testWidgets('group and single chat align on a narrow screen', (tester) async {
     final fake = Fake([
       ev(1, 'msg', sender: 'user', body: 'hi'),
@@ -661,7 +691,7 @@ void main() {
       find.byKey(const Key('group-action-row')),
     );
     expect(mentionBar.bottom, lessThan(groupField.top));
-    expect(find.text('+5'), findsOneWidget);
+    expect(find.text('+4'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await dispose(tester);
 

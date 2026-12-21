@@ -525,8 +525,11 @@ class _GroupScreenState extends State<GroupScreen>
           leading: MemberAvatarStack(
             key: const Key('group-avatar-stack'),
             group: group,
-            max: constraints.maxWidth < 185 ? 1 : 4,
-            padding: EdgeInsets.zero,
+            max: constraints.maxWidth < 120
+                ? 1
+                : constraints.maxWidth < 185
+                ? 2
+                : 4,
             onTap: _openSettings,
           ),
           title: group.title.isEmpty
@@ -793,11 +796,14 @@ class _GroupScreenState extends State<GroupScreen>
                   key: Key('mention-${m.name}'),
                   tooltip: fmt(context, 'grpMention', m.name),
                   visualDensity: VisualDensity.compact,
-                  avatar: CircleAvatar(
-                    radius: 5,
-                    backgroundColor: memberColor(group, m.name),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      RymeshTheme.agentGlyph(context, m.agent, size: 19),
+                      const SizedBox(width: 5),
+                      Text('@${m.name}'),
+                    ],
                   ),
-                  label: Text('@${m.name}'),
                   onPressed: () => _mention(m.name),
                 ),
               ),

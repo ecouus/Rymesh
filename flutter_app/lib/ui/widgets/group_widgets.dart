@@ -152,87 +152,81 @@ class MemberAvatarStack extends StatelessWidget {
     required this.group,
     this.onTap,
     this.max = 4,
-    this.padding = const EdgeInsets.all(4),
   });
   final Group group;
   final VoidCallback? onTap;
   final int max;
-  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     const size = 22.0;
-    const step = 16.0;
+    const step = 17.0;
     final shown = group.members.take(max).toList();
     final more = group.members.length - shown.length;
-    final width = shown.isEmpty
-        ? 0.0
-        : (shown.length - 1) * step + size + 6 + (more > 0 ? 26 : 0);
+    if (shown.isEmpty) return const SizedBox.shrink();
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
-      child: Padding(
-        padding: padding,
-        child: SizedBox(
-          width: width,
-          height: size + 6,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              for (var i = 0; i < shown.length; i++)
-                Positioned(
-                  left: i * step,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      MemberAvatar(
-                        member: shown[i],
-                        color: memberColor(group, shown[i].name),
-                        size: size,
-                        showState: false,
-                      ),
-                      if (shown[i].busy)
-                        Positioned(
-                          right: 0,
-                          bottom: 0,
-                          child: Container(
-                            key: Key('stack-working-${shown[i].name}'),
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              color: RymeshTheme.success,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: colors.surface,
-                                width: 1.5,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: (shown.length - 1) * step + size + 6,
+            height: size + 6,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                for (var i = 0; i < shown.length; i++)
+                  Positioned(
+                    left: i * step,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        MemberAvatar(
+                          member: shown[i],
+                          color: memberColor(group, shown[i].name),
+                          size: size,
+                          showState: false,
+                        ),
+                        if (shown[i].busy)
+                          Positioned(
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              key: Key('stack-working-${shown[i].name}'),
+                              width: 9,
+                              height: 9,
+                              decoration: BoxDecoration(
+                                color: RymeshTheme.success,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: colors.surface,
+                                  width: 1.5,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (more > 0)
-                Positioned(
-                  left: shown.length * step + 4,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: Text(
-                      '+$more',
-                      key: const Key('stack-more'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: colors.onSurfaceVariant,
-                      ),
+                      ],
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-        ),
+          if (more > 0)
+            Padding(
+              padding: const EdgeInsets.only(left: 3),
+              child: Text(
+                '+$more',
+                key: const Key('stack-more'),
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
